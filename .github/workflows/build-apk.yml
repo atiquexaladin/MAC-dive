@@ -25,6 +25,11 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Install Android SDK 37.0 & Accept Licenses
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" || true
+
       - name: Ensure debug keystore exists for CI build
         run: |
           if [ ! -f debug.keystore ]; then
@@ -46,13 +51,14 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          if [ -f ./gradlew ]; then
+          if [ -f ./gradlew ] && [ -f ./gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
-            ./gradlew :app:assembleDebug --stacktrace
+            ./gradlew :app:assembleDebug --no-daemon --stacktrace
           else
-            gradle :app:assembleDebug --stacktrace
+            gradle :app:assembleDebug --no-daemon --stacktrace
           fi
           cp app/build/outputs/apk/debug/app-debug.apk MACdive-debug.apk
+          ls -lh MACdive-debug.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -62,9 +68,11 @@ jobs:
           retention-days: 30
 
       - name: Publish APK to GitHub Releases
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: MACdive Latest APK
+          make_latest: 'true'
           body: Download `MACdive-debug.apk` directly on your Android phone and install it.
           files: MACdive-debug.apk
