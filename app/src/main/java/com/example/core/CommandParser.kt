@@ -330,17 +330,23 @@ object CommandParser {
             if (q.isNotEmpty()) return ParsedCommand.SearchWeb(q)
         }
 
-        // 18. Open App ("YouTube khol de", "WhatsApp chalu karo", "Instagram pe ja", "open camera")
-        if (lower.contains("open") || lower.contains("kholo") || lower.contains("khol de") ||
-            lower.contains("khol do") || lower.contains("chalao") || lower.contains("chalu kar") ||
-            lower.contains("launch") || lower.contains("start kar") || lower.contains("pe ja") ||
-            lower.contains("par ja") || lower.contains("खोलो") || lower.contains("खोल")
-        ) {
-            val app = text.replace(
-                Regex("(?i)\\b(open|kholo|khol|chalao|chalu|launch|start|karo|kar|de|do|pe|par|ja|jao|app|please|zara|bhai|yaar|खोलो|खोल)\\b"),
+        // 18. Open App ("YouTube khol", "YouTube khol de", "युटुब ओपन कर", "WhatsApp chalu karo", "open camera")
+        val openIntentRegex = Regex("""(?i)\b(open|kholo|khol|chalao|chalu|launch|start)\b""")
+        if (openIntentRegex.containsMatchIn(lower) || lower.contains("pe ja") || lower.contains("par ja")) {
+            val cleanedApp = text.replace(
+                Regex("(?i)\\b(open|kholo|khol|chalao|chalu|launch|start|karo|kar|de|do|pe|par|ja|jao|app|please|zara|bhai|yaar|mujhe|mera|meri)\\b"),
                 ""
-            ).trim()
-            if (app.isNotEmpty()) return ParsedCommand.OpenApp(resolveAppAlias(app))
+            ).replace(Regex("""\s+"""), " ").trim()
+            val words = cleanedApp.split(" ").filter { it.isNotBlank() }
+            val looksLikeSentence = cleanedApp.lowercase(Locale.ROOT).let { c ->
+                c.contains("mein ") || c.contains("me ") || c.contains("karke") ||
+                    c.contains("model") || c.contains("upload") || c.contains("download") ||
+                    c.contains("unlimited") || c.contains("मॉडल") || c.contains("अपलोड") ||
+                    c.contains("अनलिमिटेड") || c.contains("करके")
+            }
+            if (words.size in 1..3 && !looksLikeSentence) {
+                return ParsedCommand.OpenApp(resolveAppAlias(cleanedApp))
+            }
         }
 
         // 19. Direct well-known app name spoken alone ("youtube", "whatsapp", "insta", "camera")
@@ -361,6 +367,7 @@ object CommandParser {
             "telegram" to "Telegram",
             "play store" to "Play Store",
             "clock" to "Clock",
+            "phone" to "Phone",
         )
         quickApps[lower]?.let { return ParsedCommand.OpenApp(it) }
         quickApps[lower.removeSuffix(" app").trim()]?.let { return ParsedCommand.OpenApp(it) }
@@ -370,21 +377,30 @@ object CommandParser {
 
     private fun normalizeHinglish(raw: String): String {
         var s = raw.trim()
-        // Devanagari -> Hinglish action keywords
+        // Devanagari -> Hinglish action & app keywords (covers alternate Hindi STT spellings)
         val devanagariMap = listOf(
-            "खोलो" to "kholo", "खोल दो" to "khol do", "खोल दे" to "khol de", "खोल" to "khol",
-            "चालू करो" to "chalu karo", "चालू कर" to "chalu kar", "बंद करो" to "band karo", "बंद" to "band",
+            "यूट्यूब" to "youtube", "युट्यूब" to "youtube", "यूटुब" to "youtube", "युटुब" to "youtube", "यु ट्यूब" to "youtube",
+            "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp", "व्हाट्सअप" to "whatsapp", "वाट्सएप" to "whatsapp", "वाट्सऐप" to "whatsapp",
+            "इंस्टाग्राम" to "instagram", "इंस्टा ग्राम" to "instagram", "इंस्टा" to "instagram",
+            "फेसबुक" to "facebook", "टेलीग्राम" to "telegram", "स्पॉटिफाई" to "spotify",
+            "गूगल" to "google", "क्रोम" to "chrome", "कैमरा" to "camera", "कैलकुलेटर" to "calculator",
+            "सेटिंग्स" to "settings", "सेटिंग" to "settings", "गैलरी" to "gallery",
+            "मैप्स" to "maps", "मैप" to "maps", "प्ले स्टोर" to "play store",
+            "ओपन" to "open", "खोलो" to "kholo", "खोल दो" to "khol do", "खोल दे" to "khol de", "खोल" to "khol",
+            "चालू करो" to "chalu karo", "चालू कर" to "chalu kar", "चालू" to "chalu",
+            "बंद करो" to "band karo", "बंद" to "band", "चलाओ" to "chalao", "लगाओ" to "lagao", "दिखाओ" to "dikhao",
             "नीचे स्क्रॉल" to "neeche scroll", "ऊपर स्क्रॉल" to "upar scroll",
-            "नीचे" to "neeche", "ऊपर" to "upar", "पीछे जाओ" to "peeche jao", "पीछे" to "peeche",
-            "वापस जाओ" to "wapis ja", "वापस" to "wapis", "दबाओ" to "dabao", "क्लिक करो" to "click karo",
-            "क्लिक" to "click", "लिखो" to "likho", "टाइप करो" to "type", "लाइक" to "like",
+            "स्क्रॉल" to "scroll", "सर्च" to "search", "नीचे" to "neeche", "ऊपर" to "upar",
+            "पीछे जाओ" to "peeche jao", "पीछे" to "peeche", "वापस जाओ" to "wapis ja", "वापस" to "wapis",
+            "दबाओ" to "dabao", "क्लिक करो" to "click karo", "क्लिक" to "click",
+            "लिखो" to "likho", "टाइप करो" to "type", "लाइक" to "like",
             "सब्सक्राइब" to "subscribe", "स्किप" to "skip", "शेयर" to "share", "कमेंट" to "comment",
-            "भेजो" to "send", "यूट्यूब" to "youtube", "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp",
-            "इंस्टाग्राम" to "instagram", "गूगल" to "google", "कैमरा" to "camera",
-            "टॉर्च" to "torch", "बैटरी" to "battery", "आवाज़" to "awaaz", "आवाज" to "awaaz",
+            "भेजो" to "send", "टॉर्च" to "torch", "बैटरी" to "battery",
+            "आवाज़" to "awaaz", "आवाज" to "awaaz", "मैसेज" to "message", "फ़ोन" to "phone", "फोन" to "phone",
+            "करो" to "karo", "कर" to "kar",
         )
         for ((src, dst) in devanagariMap) {
-            if (s.contains(src)) s = s.replace(src, dst)
+            if (s.contains(src)) s = s.replace(src, " $dst ")
         }
 
         // Common speech-to-text phonetic fixes for Indian English / Hinglish

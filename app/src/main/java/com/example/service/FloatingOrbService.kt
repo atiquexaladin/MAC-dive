@@ -86,7 +86,11 @@ class FloatingOrbService : Service() {
     @Volatile private var bubbleEnabled: Boolean = true
     @Volatile private var continuousEnabled: Boolean = true
     @Volatile private var shouldRearmAfterTts: Boolean = false
+    @Volatile private var isTtsSpeaking: Boolean = false
     @Volatile private var stopRequested: Boolean = false
+    @Volatile private var lastSpokenText: String = ""
+    @Volatile private var lastSpokenAtMs: Long = 0L
+    private var unknownStreak: Int = 0
     private var pendingRearmRunnable: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -105,12 +109,22 @@ class FloatingOrbService : Service() {
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
                 textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onStart(utteranceId: String?) {
+                        isTtsSpeaking = true
+                        // Cancel any fallback timer while real TTS speech is actively playing!
+                        pendingRearmRunnable?.let { mainHandler.removeCallbacks(it) }
+                        pendingRearmRunnable = null
+                    }
                     override fun onError(utteranceId: String?) {
-                        if (shouldRearmAfterTts) scheduleVoiceRearm(650L, 0)
+                        isTtsSpeaking = false
+                        lastSpokenAtMs = System.currentTimeMillis()
+                        if (shouldRearmAfterTts) scheduleVoiceRearm(950L, 0)
                     }
                     override fun onDone(utteranceId: String?) {
-                        if (shouldRearmAfterTts) scheduleVoiceRearm(420L, 0)
+                        isTtsSpeaking = false
+                        lastSpokenAtMs = System.currentTimeMillis()
+                        // Generous 950ms cooldown so room echo never triggers the mic!
+                        if (shouldRearmAfterTts) scheduleVoiceRearm(950L, 0)
                     }
                 })
             }
@@ -161,9 +175,7 @@ class FloatingOrbService : Service() {
                     }
                     is CursorAgentEvent.HudStatus -> {
                         updateHud(event.text, event.isListening, event.isBlocked)
-                        if (bubbleEnabled && event.text.isNotBlank() && !event.isBlocked) {
-                            cursorView?.setLiveSpeechCaption(event.text)
-                        }
+                        // Do NOT pop cursor bubble in middle of screen just for mic listening status!
                     }
                 }
             }
@@ -202,11 +214,24 @@ class FloatingOrbService : Service() {
         pendingRearmRunnable = null
     }
 
+    private fun isSelfEcho(heard: String): Boolean {
+        val prev = lastSpokenText
+        if (prev.isBlank()) return false
+        val age = System.currentTimeMillis() - lastSpokenAtMs
+        if (age > 14_000L && !isTtsSpeaking) return false
+        if (isTtsSpeaking) return true
+        val hWords = heard.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.length >= 3 }.toSet()
+        val pWords = prev.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.length >= 3 }.toSet()
+        if (hWords.size < 2 || pWords.isEmpty()) return false
+        val overlap = hWords.count { it in pWords }.toFloat() / hWords.size.toFloat()
+        return overlap >= 0.5f
+    }
+
     private fun scheduleVoiceRearm(delayMs: Long, nextStreak: Int) {
-        if (!continuousEnabled || stopRequested || isGuardActive()) return
+        if (!continuousEnabled || stopRequested || isGuardActive() || isTtsSpeaking) return
         cancelPendingRearm()
         val runnable = Runnable {
-            if (!stopRequested && continuousEnabled && !isGuardActive()) {
+            if (!stopRequested && continuousEnabled && !isGuardActive() && !isTtsSpeaking && !VoiceCaptureActivity.isCaptureActive) {
                 launchIsolatedVoiceCapture(nextStreak)
             }
         }
@@ -215,6 +240,10 @@ class FloatingOrbService : Service() {
     }
 
     private fun launchIsolatedVoiceCapture(silentStreak: Int = 0) {
+        if (isTtsSpeaking) {
+            runCatching { textToSpeech?.stop() }
+            isTtsSpeaking = false
+        }
         val cap = Intent(this, VoiceCaptureActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
@@ -226,6 +255,10 @@ class FloatingOrbService : Service() {
     }
 
     private suspend fun executeOverlayCommand(rawText: String) {
+        if (isSelfEcho(rawText)) {
+            updateHud("MACdive ready", isListening = false, isBlocked = false)
+            return
+        }
         val s = settingsRepository.settingsFlow.first()
         val userLog = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(rawText) else rawText
         repository.addLog(userLog, isUser = true, actionLabel = "CURSOR")
@@ -233,6 +266,7 @@ class FloatingOrbService : Service() {
         val steps = HinglishAssistantBrain.splitChainedSteps(rawText, s.activeEngine)
         var lastReply = ""
         var lastBlocked = false
+        var wasUnknown = false
 
         for ((idx, step) in steps.withIndex()) {
             val parsed = CommandParser.parse(step, s.activeEngine, s.bankingGuardEnabled)
@@ -329,16 +363,21 @@ class FloatingOrbService : Service() {
                             "Local AI samajh nahi paya — phir se bolna."
                         }
                     } else {
-                        "Thoda clearly bolo — jaise \"Search dabao\", \"thoda neeche\", ya Models mein .gguf Load karke unlimited AI chalu karo."
+                        wasUnknown = true
+                        "Samajh nahi aaya."
                     }
                 }
             }
 
+            if (parsed !is ParsedCommand.Unknown) {
+                unknownStreak = 0
+            }
             val safeReply = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(reply) else reply
             repository.addLog(safeReply, isUser = false, isBlocked = blocked, actionLabel = "CURSOR")
-            updateHud(safeReply.take(36), isListening = false, isBlocked = blocked)
-            if (bubbleEnabled && !blocked) {
-                cursorView?.setLiveSpeechCaption(safeReply.take(42))
+            updateHud(safeReply.take(28), isListening = false, isBlocked = blocked)
+            // Only show speech caption beside pointer if user actually triggered a cursor/screen action
+            if (bubbleEnabled && !blocked && parsed !is ParsedCommand.Unknown) {
+                cursorView?.setLiveSpeechCaption(safeReply.take(36))
             }
             lastReply = safeReply
             lastBlocked = blocked
@@ -350,15 +389,23 @@ class FloatingOrbService : Service() {
             }
         }
 
-        // Automatically continue listening right after finishing the last action + TTS reply!
-        val allowAutoRearm = s.continuousListeningEnabled && !stopRequested && !lastBlocked && !isGuardActive()
+        if (wasUnknown) {
+            unknownStreak++
+        }
+        // Never spin endlessly on misunderstood noise — stop auto-rearm after 2 misses
+        val allowAutoRearm = s.continuousListeningEnabled &&
+            !stopRequested &&
+            !lastBlocked &&
+            !isGuardActive() &&
+            unknownStreak < 2
         shouldRearmAfterTts = allowAutoRearm
         if (s.ttsEnabled && ttsReady && lastReply.isNotBlank()) {
+            lastSpokenText = lastReply
+            lastSpokenAtMs = System.currentTimeMillis()
             speakOut(lastReply, s.voiceLanguage, s.speechRate, true)
-            // Safety fallback in case TTS engine never fires onDone
+            // Generous fallback ONLY if TTS engine never invokes onStart/onDone
             if (allowAutoRearm) {
-                val estMs = (1600L + lastReply.length * 42L).coerceIn(2200L, 6500L)
-                scheduleVoiceRearm(estMs, 0)
+                scheduleVoiceRearm(9_000L, 0)
             }
         } else if (allowAutoRearm) {
             scheduleVoiceRearm(1100L, 0)
@@ -485,18 +532,18 @@ class FloatingOrbService : Service() {
         statusDotView = dot
 
         val label = TextView(this).apply {
-            text = "MACdive ready"
+            text = "Ready"
             setTextColor(Color.parseColor("#F1F5F9"))
-            textSize = 12f
+            textSize = 11f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            maxWidth = (152 * density).toInt()
+            maxWidth = (108 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                rightMargin = (10 * density).toInt()
+                rightMargin = (8 * density).toInt()
             }
         }
         statusTextView = label
@@ -669,7 +716,7 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
     private var bubbleEnabled = true
 
     private val idleHideRunnable = Runnable {
-        fadeOverallTo(0.32f, 550L)
+        fadeOverallTo(0.0f, 520L)
         labelAlpha = 0f
         invalidate()
     }

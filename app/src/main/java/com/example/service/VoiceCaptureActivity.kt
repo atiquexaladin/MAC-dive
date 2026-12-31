@@ -45,6 +45,11 @@ class VoiceCaptureActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+        if (isCaptureActive) {
+            finish()
+            return
+        }
+        isCaptureActive = true
         silentStreak = intent?.getIntExtra(EXTRA_SILENT_STREAK, 0) ?: 0
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
@@ -200,6 +205,7 @@ class VoiceCaptureActivity : ComponentActivity() {
     private fun closeSilently() {
         if (closing) return
         closing = true
+        isCaptureActive = false
         destroyRecognizer()
         runCatching { finishAndRemoveTask() }
         if (!isFinishing) finish()
@@ -209,11 +215,13 @@ class VoiceCaptureActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        isCaptureActive = false
         scope.cancel()
         destroyRecognizer()
     }
 
     companion object {
         const val EXTRA_SILENT_STREAK = "extra_silent_streak"
+        @Volatile var isCaptureActive: Boolean = false
     }
 }
