@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MACdive</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    .no-sb::-webkit-scrollbar { display: none; }
+    .no-sb { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes spinSlow { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes pulseSoft { 0%, 100% { opacity: 0.45; transform: scale(0.98); } 50% { opacity: 0.85; transform: scale(1.08); } }
+    @keyframes wave { 0%, 100% { height: 6px; } 50% { height: 22px; } }
+    .spin-slow { animation: spinSlow 22s linear infinite; }
+    .pulse-soft { animation: pulseSoft 2.8s ease-in-out infinite; }
+    .wave-on { animation: wave 0.7s ease-in-out infinite; }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .app-bg { background: #070A10; color: #F1F5F9; }
+    .surface { background: #10151F; border: 1px solid rgba(148,163,184,0.12); }
+    .surface-hi { background: #151C2A; border: 1px solid rgba(148,163,184,0.18); }
+  </style>
+</head>
+<body class="bg-[var(--background)] m-0 p-2 sm:p-6 flex items-center justify-center min-h-[100%]">
+
+  <!-- Pure Standalone Phone App (No sidebars, no marketing copy, no demo panels) -->
+  <div class="w-full max-w-[392px] rounded-[2.6rem] p-[8px] shadow-2xl"
+       style="background: linear-gradient(155deg, #2d3646 0%, #10151f 45%, #090c12 100%); box-shadow: 0 28px 70px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.18);">
+    <div id="phone" class="app-bg relative rounded-[2.15rem] overflow-hidden flex flex-col" style="height: 740px;">
+
+      <!-- Status Bar -->
+      <div class="flex items-center justify-between px-6 pt-3 pb-2 text-[11px] font-semibold text-slate-200 z-20">
+        <span id="clock" class="tabular">09:41</span>
+        <div class="w-3.5 h-3.5 rounded-full bg-black border border-slate-800"></div>
+        <div class="flex items-center gap-1.5">
+          <svg width="13" height="10" viewBox="0 0 14 11" fill="currentColor"><rect x="0" y="7" width="2.2" height="4" rx="0.6"/><rect x="3.5" y="4.8" width="2.2" height="6.2" rx="0.6"/><rect x="7" y="2.4" width="2.2" height="8.6" rx="0.6"/><rect x="10.5" y="0" width="2.2" height="11" rx="0.6"/></svg>
+          <div class="w-5 h-2.5 rounded-[3px] border border-slate-400 p-[1px]"><div class="h-full w-[82%] bg-emerald-400 rounded-[1px]"></div></div>
+        </div>
+      </div>
+
+      <!-- Subtle ambient glow -->
+      <div class="pointer-events-none absolute inset-0"
+           style="background: radial-gradient(260px circle at 50% 24%, rgba(6,182,212,0.14), transparent 70%);"></div>
+
+      <!-- Active Screen -->
+      <div id="view" class="relative z-10 flex-1 overflow-y-auto no-sb px-4 pb-24"></div>
+
+      <!-- Modal Sheet -->
+      <div id="sheet" class="hidden absolute inset-0 z-40 bg-black/65 flex items-end"></div>
+
+      <!-- Bottom Navigation Bar -->
+      <nav class="absolute bottom-3 left-3 right-3 z-20 rounded-[1.5rem] px-1.5 py-1.5 grid grid-cols-5 gap-1"
+           style="background: rgba(12,17,26,0.9); border: 1px solid rgba(148,163,184,0.15); backdrop-filter: blur(20px);">
+        <button data-t="home" onclick="go('home')" class="nav-b py-2 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-medium transition"></button>
+        <button data-t="tasks" onclick="go('tasks')" class="nav-b py-2 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-medium transition"></button>
+        <button data-t="models" onclick="go('models')" class="nav-b py-2 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-medium transition"></button>
+        <button data-t="privacy" onclick="go('privacy')" class="nav-b py-2 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-medium transition"></button>
+        <button data-t="settings" onclick="go('settings')" class="nav-b py-2 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-medium transition"></button>
+      </nav>
+
+      <!-- Gesture Bar -->
+      <div class="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 w-24 h-1 rounded-full bg-white/20 z-30"></div>
+    </div>
+  </div>
+
+  <script>
+    const I = {
+      home: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 20v-9.5z"/><path d="M9 21.5V14h6v7.5"/></svg>`,
+      tasks: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
+      models: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.7 5.2L19 10l-5.3 1.8L12 17l-1.7-5.2L5 10l5.3-1.8L12 3z"/></svg>`,
+      privacy: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+      settings: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>`,
+      mic: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v1a7 7 0 0014 0v-1"/><path d="M12 18v4"/><path d="M8 22h8"/></svg>`,
+      send: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>`,
+      plus: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+      torch: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 6c0 2-2 2-2 4v10a2 2 0 01-2 2h-4a2 2 0 01-2-2V10c0-2-2-2-2-4V2h12z"/><line x1="6" y1="6" x2="18" y2="6"/></svg>`,
+      wifi: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 12.55a11 11 0 0114.08 0"/><path d="M8.53 16.11a6 6 0 016.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>`,
+      bat: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="7" width="18" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><line x1="6" y1="10" x2="6" y2="14"/><line x1="10" y1="10" x2="10" y2="14"/></svg>`,
+      orb: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>`,
+      dl: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+      check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+      trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>`,
+      search: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
+    };
+
+    const S = {
+      tab: 'home',
+      listening: false,
+      torch: false,
+      overlay: false,
+      engine: 'Local Parser',
+      activeModel: null,
+      lang: 'Auto Hinglish (IN)',
+      tts: true,
+      rate: 1.0,
+      guardOn: true,
+      redactOn: true,
+      pauseMic: true,
+      hideOrb: true,
+      confirmRisky: true,
+      search: '',
+      chat: [
+        { me: false, text: 'Tap the mic and tell me what to do — open apps, call, search, set timers, or schedule daily tasks.' }
+      ],
+      tasks: [
+        { id: 1, title: 'Morning YouTube', time: '07:00', repeat: 'DAILY', type: 'OPEN_APP', payload: 'YouTube', on: true },
+        { id: 2, title: 'Night Silent', time: '22:30', repeat: 'WEEKDAYS', type: 'RINGER_MODE', payload: 'SILENT', on: true }
+      ],
+      models: [
+        { id: 'q05', name: 'Qwen2.5 0.5B Instruct', size: '398 MB', ram: '3 GB RAM', info: 'Fast • Hinglish', state: 'idle', pct: 0 },
+        { id: 'q15', name: 'Qwen2.5 1.5B Instruct', size: '1.12 GB', ram: '4 GB RAM', info: 'Best balance', state: 'idle', pct: 0 },
+        { id: 'l32', name: 'Llama 3.2 1B Instruct', size: '808 MB', ram: '4 GB RAM', info: 'Meta open weights', state: 'idle', pct: 0 },
+        { id: 'g22', name: 'Gemma 2 2B Instruct', size: '1.71 GB', ram: '6 GB RAM', info: 'Google open weights', state: 'idle', pct: 0 },
+        { id: 'smol', name: 'SmolLM2 360M Instruct', size: '271 MB', ram: '2 GB RAM', info: 'Lightweight', state: 'idle', pct: 0 }
+      ],
+      apps: [
+        { name: 'PhonePe', pkg: 'com.phonepe.app', cat: 'UPI', on: true },
+        { name: 'Google Pay', pkg: 'com.google.android.apps.nbu.paisa.user', cat: 'UPI', on: true },
+        { name: 'Paytm', pkg: 'net.one97.paytm', cat: 'UPI', on: true },
+        { name: 'BHIM', pkg: 'in.org.npci.upiapp', cat: 'UPI', on: true },
+        { name: 'YONO SBI', pkg: 'com.sbi.lotusintouch', cat: 'BANK', on: true },
+        { name: 'HDFC Bank', pkg: 'com.snapwork.hdfc', cat: 'BANK', on: true },
+        { name: 'iMobile ICICI', pkg: 'com.csam.icici.bank.imobile', cat: 'BANK', on: true },
+        { name: 'Kotak 811', pkg: 'com.kotak.bank.neo', cat: 'BANK', on: true },
+        { name: 'Groww', pkg: 'com.nextbillion.groww', cat: 'INVEST', on: true },
+        { name: 'Google Auth', pkg: 'com.google.android.apps.authenticator2', cat: 'AUTH', on: true },
+        { name: 'DigiLocker', pkg: 'com.digilocker.android', cat: 'GOVT', on: true }
+      ]
+    };
+
+    function go(t) { S.tab = t; draw(); }
+
+    function runCmd(raw) {
+      const c = (raw || '').trim();
+      if (!c) return;
+      S.chat.push({ me: true, text: c });
+      const l = c.toLowerCase();
+      if (/(phonepe|upi|pay|bhejo|otp|pin)/.test(l) && /(rs|₹|rupee|transfer|send|bhejo|pin)/.test(l)) {
+        S.chat.push({ me: false, blocked: true, text: 'Blocked: banking and payment actions are disabled for safety.' });
+      } else if (/timer/.test(l)) {
+        S.chat.push({ me: false, text: 'Timer started on Clock app.' });
+      } else if (/alarm/.test(l)) {
+        S.chat.push({ me: false, text: 'Alarm set.' });
+      } else if (/har roz|daily|baje/.test(l)) {
+        const m = c.match(/(\d{1,2})(?::(\d{2}))?/);
+        const hh = m ? String(parseInt(m[1], 10)).padStart(2, '0') : '07';
+        const mm = m && m[2] ? m[2] : '00';
+        const title = c.replace(/har roz|daily|subah|shaam|raat/gi, '').trim() || 'Scheduled Task';
+        S.tasks.unshift({ id: Date.now(), title, time: `${hh}:${mm}`, repeat: 'DAILY', type: 'VOICE_COMMAND', payload: c, on: true });
+        S.chat.push({ me: false, text: `Scheduled for ${hh}:${mm} daily.` });
+      } else if (/torch|flash/.test(l)) {
+        S.torch = !/off|band|bund/.test(l);
+        S.chat.push({ me: false, text: S.torch ? 'Torch ON.' : 'Torch OFF.' });
+      } else if (/battery/.test(l)) {
+        S.chat.push({ me: false, text: 'Battery is at 82%.' });
+      } else if (/call|phone lagao/.test(l)) {
+        S.chat.push({ me: false, text: 'Ready to call — confirmation required on phone.' });
+      } else if (/youtube/.test(l)) {
+        S.chat.push({ me: false, text: 'Opening YouTube.' });
+      } else if (/kholo|open/.test(l)) {
+        S.chat.push({ me: false, text: 'Opening ' + c.replace(/kholo|open/gi, '').trim() + '.' });
+      } else if (/screenshot/.test(l)) {
+        S.chat.push({ me: false, text: 'Screenshot captured.' });
+      } else if (/wifi/.test(l)) {
+        S.chat.push({ me: false, text: 'Opening Wi-Fi settings.' });
+      } else {
+        S.chat.push({ me: false, text: `Processed via ${S.engine}.` });
+      }
+      draw();
+    }
+
+    function toggleListen() {
+      S.listening = !S.listening;
+      draw();
+      if (S.listening) {
+        setTimeout(() => {
+          if (S.listening) {
+            S.listening = false;
+            runCmd('YouTube kholo');
+          }
+        }, 1200);
+      }
+    }
+
+    function dlModel(id) {
+      const m = S.models.find(x => x.id === id);
+      if (!m || m.state !== 'idle') return;
+      m.state = 'dl'; m.pct = 12; draw();
+      const iv = setInterval(() => {
+        m.pct = Math.min(100, m.pct + 22);
+        if (m.pct >= 100) {
+          m.state = 'ready'; S.activeModel = id; S.engine = m.name.split(' ')[0];
+          clearInterval(iv);
+        }
+        draw();
+      }, 240);
+    }
+
+    function openTaskSheet() {
+      const el = document.getElementById('sheet');
+      el.classList.remove('hidden');
+      el.innerHTML = `
+        <div class="w-full rounded-t-[2rem] p-5 space-y-3 bg-[#10151F] border-t border-slate-700/70">
+          <div class="w-10 h-1 rounded-full bg-slate-600 mx-auto"></div>
+          <div class="flex justify-between items-center"><span class="font-bold text-white">New Task</span><button onclick="closeSheet()" class="text-xs text-slate-400">Cancel</button></div>
+          <input id="nt" value="Morning YouTube" placeholder="Task title" class="w-full px-3.5 py-2.5 rounded-xl bg-[#070A10] border border-slate-700 text-xs text-white" />
+          <div class="grid grid-cols-2 gap-2">
+            <select id="na" class="px-3 py-2.5 rounded-xl bg-[#070A10] border border-slate-700 text-xs text-white">
+              <option value="OPEN_APP">Open App</option>
+              <option value="REMINDER">Reminder</option>
+              <option value="FLASHLIGHT">Torch ON</option>
+              <option value="RINGER_MODE">Silent Mode</option>
+            </select>
+            <input id="nm" type="time" value="07:30" class="px-3 py-2.5 rounded-xl bg-[#070A10] border border-slate-700 text-xs text-white tabular" />
+          </div>
+          <input id="np" value="YouTube" placeholder="App name or message" class="w-full px-3.5 py-2.5 rounded-xl bg-[#070A10] border border-slate-700 text-xs text-white" />
+          <button onclick="saveTask()" class="w-full py-3 rounded-2xl text-sm font-bold text-slate-950 bg-cyan-400">Save Task</button>
+        </div>`;
+    }
+
+    function saveTask() {
+      S.tasks.unshift({
+        id: Date.now(),
+        title: document.getElementById('nt').value.trim() || 'Task',
+        type: document.getElementById('na').value,
+        time: document.getElementById('nm').value || '07:30',
+        payload: document.getElementById('np').value.trim(),
+        repeat: 'DAILY',
+        on: true
+      });
+      closeSheet(); draw();
+    }
+
+    function closeSheet() {
+      const el = document.getElementById('sheet');
+      el.classList.add('hidden'); el.innerHTML = '';
+    }
+
+    function tog(val, fn) {
+      return `<button onclick="${fn}" class="w-10 h-[22px] rounded-full p-0.5 flex items-center transition ${val ? 'justify-end bg-emerald-500' : 'justify-start bg-slate-700'}"><span class="w-[18px] h-[18px] rounded-full bg-white"></span></button>`;
+    }
+
+    function draw() {
+      const labels = { home: 'Home', tasks: 'Tasks', models: 'Models', privacy: 'Privacy', settings: 'Settings' };
+      document.querySelectorAll('.nav-b').forEach(b => {
+        const k = b.dataset.t; const a = k === S.tab;
+        b.innerHTML = `${I[k]}<span>${labels[k]}</span>`;
+        b.style.color = a ? '#22D3EE' : '#8A96A8';
+        b.style.background = a ? 'rgba(6,182,212,0.14)' : 'transparent';
+      });
+
+      const v = document.getElementById('view');
+
+      if (S.tab === 'home') {
+        const next = S.tasks.find(t => t.on);
+        const bars = Array.from({ length: 12 }, (_, i) =>
+          `<span class="w-[3px] rounded-full ${S.listening ? 'wave-on bg-cyan-300' : 'bg-slate-700'}" style="height:${S.listening ? 10 : 5}px;animation-delay:${(i*0.07).toFixed(2)}s"></span>`
+        ).join('');
+        v.innerHTML = `
+          <div class="space-y-3.5 pt-1">
+            <div class="flex items-center justify-between">
+              <div>
+                <div class="text-xl font-extrabold tracking-tight"><span class="text-cyan-400">MAC</span><span class="text-white font-semibold">dive</span></div>
+                <div class="text-[11px] text-emerald-400 flex items-center gap-1.5 mt-0.5"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>${S.guardOn ? 'Banking guard on' : 'Guard paused'}</div>
+              </div>
+              <button onclick="go('models')" class="surface px-3 py-1 rounded-full text-[11px] font-semibold text-cyan-300">${S.engine}</button>
+            </div>
+
+            <div class="surface rounded-3xl p-4 flex flex-col items-center">
+              <div class="relative w-28 h-28 flex items-center justify-center">
+                <svg class="absolute inset-0 w-full h-full spin-slow opacity-50" viewBox="0 0 120 120">
+                  <circle cx="60" cy="60" r="54" fill="none" stroke="#22D3EE" stroke-width="1.2" stroke-dasharray="14 10"/>
+                </svg>
+                <div class="absolute w-20 h-20 rounded-full blur-xl pulse-soft" style="background: rgba(6,182,212,${S.listening ? '0.55' : '0.26'});"></div>
+                <button onclick="toggleListen()" class="relative w-[72px] h-[72px] rounded-full flex items-center justify-center border transition active:scale-95"
+                        style="background:${S.listening ? '#22D3EE' : '#0D1E2E'}; border-color:${S.listening ? '#E0F2FE' : 'rgba(34,211,238,0.65)'}; color:${S.listening ? '#070A10' : '#67E8F9'};">
+                  ${I.mic}
+                </button>
+              </div>
+              <div class="flex items-center gap-[5px] h-6 mt-1">${bars}</div>
+              <div class="text-xs text-slate-400 mt-1">${S.listening ? 'Listening...' : 'Tap mic or type a command'}</div>
+            </div>
+
+            <div class="grid grid-cols-4 gap-2">
+              <button onclick="runCmd(S.torch?'torch off':'torch on')" class="surface rounded-2xl py-2.5 flex flex-col items-center gap-1 text-[11px] ${S.torch ? 'text-amber-300' : 'text-slate-300'}">${I.torch}Torch</button>
+              <button onclick="runCmd('wifi')" class="surface rounded-2xl py-2.5 flex flex-col items-center gap-1 text-[11px] text-slate-300">${I.wifi}Wi-Fi</button>
+              <button onclick="runCmd('battery')" class="surface rounded-2xl py-2.5 flex flex-col items-center gap-1 text-[11px] text-slate-300">${I.bat}82%</button>
+              <button onclick="S.overlay=!S.overlay;draw()" class="surface rounded-2xl py-2.5 flex flex-col items-center gap-1 text-[11px] ${S.overlay ? 'text-cyan-300' : 'text-slate-400'}">${I.orb}Orb</button>
+            </div>
+
+            ${next ? `<button onclick="go('tasks')" class="w-full surface rounded-2xl px-3.5 py-2.5 flex items-center justify-between text-left">
+              <div><div class="text-[11px] text-slate-400">Next task</div><div class="text-xs font-semibold text-white">${next.time} • ${next.title}</div></div>
+              <span class="text-[11px] text-emerald-400 font-medium">${next.repeat}</span>
+            </button>` : ''}
+
+            <div class="space-y-2">
+              ${S.chat.slice(-4).map(m => `
+                <div class="flex ${m.me ? 'justify-end' : 'justify-start'}">
+                  <div class="max-w-[88%] px-3.5 py-2 rounded-2xl text-xs leading-relaxed ${m.blocked ? 'bg-rose-950/60 border border-rose-500/40 text-rose-200' : (m.me ? 'bg-cyan-500/20 border border-cyan-400/35 text-slate-100' : 'surface text-slate-200')}">${m.text}</div>
+                </div>`).join('')}
+            </div>
+
+            <form onsubmit="event.preventDefault();runCmd(this.c.value);this.c.value='';" class="surface-hi rounded-full p-1.5 pl-4 flex items-center gap-2">
+              <input name="c" placeholder="Ask or command MACdive..." class="flex-1 bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none min-w-0" />
+              <button type="submit" class="w-8 h-8 rounded-full bg-cyan-400 text-slate-950 flex items-center justify-center shrink-0">${I.send}</button>
+            </form>
+          </div>`;
+      } else if (S.tab === 'tasks') {
+        v.innerHTML = `
+          <div class="space-y-3 pt-1">
+            <div class="flex items-center justify-between">
+              <div class="text-xl font-bold text-white">Tasks</div>
+              <button onclick="openTaskSheet()" class="w-9 h-9 rounded-2xl bg-cyan-400 text-slate-950 flex items-center justify-center">${I.plus}</button>
+            </div>
+            <div class="space-y-2.5">
+              ${S.tasks.map(t => `
+                <div class="surface rounded-3xl p-4 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <div class="text-2xl font-bold tabular ${t.on ? 'text-white' : 'text-slate-500'}">${t.time}</div>
+                      <div class="text-sm font-semibold text-slate-100 mt-0.5">${t.title}</div>
+                      <div class="text-[11px] text-slate-400">${t.repeat} • ${t.payload}</div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      ${tog(t.on, `const x=S.tasks.find(i=>i.id===${t.id});x.on=!x.on;draw();`)}
+                      <button onclick="S.tasks=S.tasks.filter(i=>i.id!==${t.id});draw();" class="text-slate-500 hover:text-rose-400">${I.trash}</button>
+                    </div>
+                  </div>
+                </div>`).join('')}
+            </div>
+          </div>`;
+      } else if (S.tab === 'models') {
+        v.innerHTML = `
+          <div class="space-y-3 pt-1">
+            <div><div class="text-xl font-bold text-white">Models</div><div class="text-xs text-slate-400">Active: ${S.engine}</div></div>
+            <div class="space-y-2.5">
+              ${S.models.map(m => `
+                <div class="surface rounded-3xl p-4 space-y-2.5 ${S.activeModel === m.id ? 'border-emerald-400/50' : ''}">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-sm font-semibold text-white truncate">${m.name}</div>
+                      <div class="text-[11px] text-slate-400">${m.size} • ${m.ram} • ${m.info}</div>
+                    </div>
+                  </div>
+                  ${m.state === 'dl'
+                    ? `<div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full bg-cyan-400" style="width:${m.pct}%"></div></div><div class="text-[11px] text-cyan-300 tabular">${m.pct}%</div>`
+                    : m.state === 'ready'
+                      ? `<button onclick="S.activeModel='${m.id}';S.engine='${m.name.split(' ')[0]}';draw()" class="w-full py-2 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 ${S.activeModel===m.id?'bg-emerald-500 text-slate-950':'surface-hi text-emerald-300'}">${I.check} ${S.activeModel===m.id?'Active':'Use Model'}</button>`
+                      : `<button onclick="dlModel('${m.id}')" class="w-full py-2 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 surface-hi text-cyan-300">${I.dl} Download</button>`
+                  }
+                </div>`).join('')}
+            </div>
+          </div>`;
+      } else if (S.tab === 'privacy') {
+        const list = S.apps.filter(a => a.name.toLowerCase().includes(S.search.toLowerCase()));
+        v.innerHTML = `
+          <div class="space-y-3 pt-1">
+            <div><div class="text-xl font-bold text-white">Privacy</div><div class="text-xs text-slate-400">Auto-pause on banking &amp; UPI apps</div></div>
+            <div class="surface rounded-3xl p-4 space-y-3 text-xs">
+              <div class="flex justify-between items-center"><span class="text-slate-200 font-medium">Banking App Guard</span>${tog(S.guardOn, 'S.guardOn=!S.guardOn;draw()')}</div>
+              <div class="flex justify-between items-center"><span class="text-slate-200 font-medium">Mask OTP, Card &amp; Aadhaar</span>${tog(S.redactOn, 'S.redactOn=!S.redactOn;draw()')}</div>
+              <div class="flex justify-between items-center"><span class="text-slate-200 font-medium">Stop mic in protected apps</span>${tog(S.pauseMic, 'S.pauseMic=!S.pauseMic;draw()')}</div>
+              <div class="flex justify-between items-center"><span class="text-slate-200 font-medium">Hide orb in bank apps</span>${tog(S.hideOrb, 'S.hideOrb=!S.hideOrb;draw()')}</div>
+              <div class="flex justify-between items-center"><span class="text-slate-200 font-medium">Confirm calls, SMS &amp; taps</span>${tog(S.confirmRisky, 'S.confirmRisky=!S.confirmRisky;draw()')}</div>
+            </div>
+            <div class="text-xs font-semibold text-slate-300">Protected Apps (${S.apps.filter(a=>a.on).length})</div>
+            <div class="surface rounded-2xl px-3 py-2 flex items-center gap-2 text-slate-400">${I.search}<input value="${S.search}" oninput="S.search=this.value;draw()" placeholder="Search apps..." class="bg-transparent text-xs text-white flex-1 focus:outline-none" /></div>
+            <div class="space-y-1.5">
+              ${list.map(a => `
+                <div class="surface rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div class="min-w-0"><div class="font-semibold text-white truncate">${a.name} <span class="text-[10px] text-emerald-400 ml-1">${a.cat}</span></div><div class="text-[10px] text-slate-500 truncate">${a.pkg}</div></div>
+                  ${tog(a.on, `const x=S.apps.find(i=>i.pkg==='${a.pkg}');x.on=!x.on;draw();`)}
+                </div>`).join('')}
+            </div>
+          </div>`;
+      } else {
+        v.innerHTML = `
+          <div class="space-y-3 pt-1">
+            <div class="text-xl font-bold text-white">Settings</div>
+            <div class="surface rounded-3xl p-4 space-y-2.5">
+              <div class="text-xs font-semibold text-slate-400">Voice Language</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${['Auto Hinglish (IN)','हिन्दी (Hindi)','English (IN)','English (US)'].map(l =>
+                  `<button onclick="S.lang='${l}';draw()" class="px-3 py-1.5 rounded-full text-xs border ${S.lang===l?'bg-cyan-500/20 border-cyan-400 text-cyan-200':'border-slate-700 text-slate-400'}">${l}</button>`
+                ).join('')}
+              </div>
+            </div>
+            <div class="surface rounded-3xl p-4 space-y-3 text-xs">
+              <div class="flex justify-between items-center"><span class="font-medium text-white">Spoken Replies (TTS)</span>${tog(S.tts, 'S.tts=!S.tts;draw()')}</div>
+              <div>
+                <div class="flex justify-between text-slate-400 mb-1"><span>Speech Rate</span><span class="tabular text-cyan-300">${S.rate.toFixed(1)}x</span></div>
+                <input type="range" min="0.7" max="1.6" step="0.1" value="${S.rate}" oninput="S.rate=parseFloat(this.value);draw()" class="w-full accent-cyan-400" />
+              </div>
+            </div>
+            <div class="surface rounded-3xl p-4 text-xs text-slate-400">
+              <div class="font-semibold text-white mb-0.5">MACdive v1.0.0</div>
+              All settings and logs stay strictly on this device.
+            </div>
+          </div>`;
+      }
+    }
+
+    const tick = () => document.getElementById('clock').textContent = new Date().toTimeString().slice(0, 5);
+    tick(); setInterval(tick, 30000);
+    draw();
+  </script>
+</body>
+</html>

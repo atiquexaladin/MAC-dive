@@ -1,0 +1,420 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.local.ScheduledTaskEntity
+import com.example.ui.components.MacDiveSurfaceCard
+import com.example.ui.components.MacDiveToggle
+import com.example.ui.components.StatusPillBadge
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.CyanBright
+import com.example.ui.theme.CyanContainer
+import com.example.ui.theme.CyanPrimary
+import com.example.ui.theme.EmeraldLight
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.RoseAlert
+import com.example.ui.theme.SurfaceCard
+import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TasksScreen(
+    tasks: List<ScheduledTaskEntity>,
+    onAddTask: (title: String, hour: Int, minute: Int, repeatMode: String, actionType: String, payload: String) -> Unit,
+    onToggleTask: (ScheduledTaskEntity) -> Unit,
+    onDeleteTask: (ScheduledTaskEntity) -> Unit,
+    onRunTaskNow: (ScheduledTaskEntity) -> Unit,
+    bottomPadding: PaddingValues,
+) {
+    var showCreateSheet by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 620.dp)
+                .padding(horizontal = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("Tasks", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+                    Text(
+                        "${tasks.count { it.enabled }} active • powered by Android AlarmManager",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .testTag("add_task_button")
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CyanPrimary)
+                        .clickable { showCreateSheet = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Create new scheduled task",
+                        tint = ObsidianBg,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+
+            if (tasks.isEmpty()) {
+                MacDiveSurfaceCard(
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(34.dp))
+                        Text("No scheduled tasks yet", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text(
+                            "Tap + or say \"har roz subah 7 baje YouTube kholo\" to automate your phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 16.dp),
+                ) {
+                    items(items = tasks, key = { it.id }) { task ->
+                        MacDiveSurfaceCard(
+                            borderColor = if (task.enabled) CyanPrimary.copy(alpha = 0.35f) else BorderSubtle,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = task.formattedTime,
+                                        style = MaterialTheme.typography.displaySmall,
+                                        color = if (task.enabled) TextPrimary else TextMuted,
+                                    )
+                                    Text(
+                                        text = task.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (task.enabled) TextPrimary else TextSecondary,
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StatusPillBadge(task.repeatMode, if (task.enabled) EmeraldLight else TextMuted)
+                                        StatusPillBadge(task.actionType.replace("_", " "), CyanBright)
+                                    }
+                                    if (task.payload.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = task.payload,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextMuted,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+
+                                Column(horizontalAlignment = Alignment.End) {
+                                    MacDiveToggle(
+                                        checked = task.enabled,
+                                        onCheckedChange = { onToggleTask(task) },
+                                        testTag = "task_toggle_${task.id}",
+                                    )
+                                    Row {
+                                        IconButton(
+                                            onClick = { onRunTaskNow(task) },
+                                            modifier = Modifier.testTag("task_run_${task.id}"),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.PlayArrow,
+                                                contentDescription = "Run task now",
+                                                tint = CyanPrimary,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteTask(task) },
+                                            modifier = Modifier.testTag("task_delete_${task.id}"),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Delete task",
+                                                tint = RoseAlert.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var title by remember { mutableStateOf("Morning YouTube") }
+        var payload by remember { mutableStateOf("YouTube") }
+        var actionType by remember { mutableStateOf("OPEN_APP") }
+        var repeatMode by remember { mutableStateOf("DAILY") }
+        var hour by remember { mutableIntStateOf(7) }
+        var minute by remember { mutableIntStateOf(30) }
+
+        val actionOptions = listOf(
+            "OPEN_APP" to "Open App",
+            "REMINDER" to "Reminder",
+            "FLASHLIGHT" to "Torch ON",
+            "RINGER_MODE" to "Silent",
+        )
+        val repeatOptions = listOf("DAILY", "WEEKDAYS", "ONCE")
+
+        ModalBottomSheet(
+            onDismissRequest = { showCreateSheet = false },
+            sheetState = sheetState,
+            containerColor = SurfaceElevated,
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(vertical = 10.dp)
+                        .size(width = 40.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(TextMuted),
+                )
+            },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("New Scheduled Task", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+
+                // Time Stepper
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp, horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TimeUnitStepper(
+                            value = "%02d".format(hour),
+                            label = "HOUR",
+                            onInc = { hour = (hour + 1) % 24 },
+                            onDec = { hour = (hour + 23) % 24 },
+                        )
+                        Text(
+                            ":",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = CyanPrimary,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        TimeUnitStepper(
+                            value = "%02d".format(minute),
+                            label = "MIN",
+                            onInc = { minute = (minute + 5) % 60 },
+                            onDec = { minute = (minute + 55) % 60 },
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Task title") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CyanPrimary,
+                        unfocusedBorderColor = BorderSubtle,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedLabelColor = CyanPrimary,
+                        unfocusedLabelColor = TextMuted,
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("task_title_input"),
+                )
+
+                Text("Action", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    actionOptions.forEach { (key, label) ->
+                        val selected = actionType == key
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) CyanContainer else SurfaceCard)
+                                .border(1.dp, if (selected) CyanPrimary else BorderSubtle, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    actionType = key
+                                    if (key == "RINGER_MODE") payload = "SILENT"
+                                    if (key == "FLASHLIGHT") payload = "ON"
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelMedium, color = if (selected) CyanBright else TextMuted, maxLines = 1)
+                        }
+                    }
+                }
+
+                Text("Repeat", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    repeatOptions.forEach { mode ->
+                        val selected = repeatMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(if (selected) CyanContainer else SurfaceCard)
+                                .border(1.dp, if (selected) CyanPrimary else BorderSubtle, CircleShape)
+                                .clickable { repeatMode = mode }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(mode, style = MaterialTheme.typography.labelMedium, color = if (selected) CyanBright else TextMuted)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = payload,
+                    onValueChange = { payload = it },
+                    label = { Text(if (actionType == "OPEN_APP") "App name" else "Message / Mode") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CyanPrimary,
+                        unfocusedBorderColor = BorderSubtle,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedLabelColor = CyanPrimary,
+                        unfocusedLabelColor = TextMuted,
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("task_payload_input"),
+                )
+
+                Button(
+                    onClick = {
+                        onAddTask(title, hour, minute, repeatMode, actionType, payload)
+                        showCreateSheet = false
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("save_task_button"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary, contentColor = ObsidianBg),
+                ) {
+                    Text("Save & Schedule Task", fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimeUnitStepper(
+    value: String,
+    label: String,
+    onInc: () -> Unit,
+    onDec: () -> Unit,
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        IconButton(onClick = onInc) {
+            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Increase $label", tint = CyanBright)
+        }
+        Text(value, style = MaterialTheme.typography.displaySmall, color = TextPrimary)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        IconButton(onClick = onDec) {
+            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Decrease $label", tint = CyanBright)
+        }
+    }
+}

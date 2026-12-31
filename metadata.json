@@ -1,0 +1,6 @@
+{
+  "name": "MACdive",
+  "description": "Privacy-first Hinglish, Hindi, and English voice control assistant for Android with real device automation, scheduled voice tasks, floating orb overlay, and banking app guard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

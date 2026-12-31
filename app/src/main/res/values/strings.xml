@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">MACdive</string>
+    <string name="accessibility_service_label">MACdive Voice Control</string>
+    <string name="accessibility_service_description">Enables hands-free voice actions (Home, Back, Recents, Notifications, Screenshot, Lock Screen) and auto-pauses the microphone &amp; floating orb whenever protected banking or UPI apps are opened.</string>
+    <string name="notification_channel_tasks">Scheduled Tasks</string>
+    <string name="notification_channel_orb">Floating Voice Orb</string>
+    <string name="orb_notification_title">MACdive Voice Orb Active</string>
+    <string name="orb_notification_text">Tap the floating orb anytime for hands-free voice control.</string>
+</resources>
