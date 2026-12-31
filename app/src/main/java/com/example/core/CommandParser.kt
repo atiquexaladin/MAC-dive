@@ -142,6 +142,16 @@ object CommandParser {
             }
         }
 
+        // 2f-2. Explicit YouTube / Maps / Web Search BEFORE broad ClickScreen/OpenApp so
+        // "YouTube pe songs search kar", "biryani search karo", "virat kohli dhundho" always work!
+        val isButtonClickPhrase = lower.contains("search button") || lower.contains("search icon") ||
+            lower.contains("search box") || lower.contains("search bar") ||
+            lower == "click search" || lower == "tap search" || lower == "search dabao" ||
+            lower == "search daba" || lower == "search click" || lower == "search tap"
+        if (!isButtonClickPhrase) {
+            parseSearchOrPlayCommand(text, lower)?.let { return it }
+        }
+
         // 2g. Tap / Click any visible button or text ("click Subscribe", "tap Search", "Like daba de", "pehla wala click karo")
         val clickStartRegex = Regex("(?i)^(?:click|tap|press|touch|select|hit|daba|dabao)\\s+(?:on\\s+|pe\\s+|par\\s+)?(?:the\\s+)?(.+?)(?:\\s+(?:button|wala|ko|kar|karo|de|do))?$")
         clickStartRegex.find(text)?.let { match ->
@@ -310,26 +320,6 @@ object CommandParser {
             return ParsedCommand.Sms(number, msg)
         }
 
-        // 15. YouTube search / play
-        if (lower.contains("youtube") && (lower.contains("play") || lower.contains("search") || lower.contains("chalao") || lower.contains("pe ") || lower.contains("par ") || lower.contains("mein "))) {
-            val q = text.replace(Regex("(?i)\\b(youtube|on|pe|par|mein|me|play|search|chalao|chala|karo|kar|lagao|laga|song|video|de|do)\\b"), "").trim()
-            if (q.isNotEmpty()) return ParsedCommand.SearchYouTube(q)
-            return ParsedCommand.OpenApp("YouTube")
-        }
-
-        // 16. Maps navigation
-        if (lower.startsWith("navigate ") || lower.contains("rasta batao") || (lower.contains("maps") && lower.contains("search"))) {
-            val dest = text.replace(Regex("(?i)\\b(navigate|to|maps|pe|par|rasta|batao|search|directions|for)\\b"), "").trim()
-            if (dest.isNotEmpty()) return ParsedCommand.Navigate(dest)
-            return ParsedCommand.OpenApp("Maps")
-        }
-
-        // 17. Web search
-        if (lower.startsWith("search ") || lower.startsWith("google ") || lower.contains("search karo") || lower.contains("search kar") || lower.contains("google pe")) {
-            val q = text.replace(Regex("(?i)\\b(google|search|karo|kar|pe|par|on|for|mein|me)\\b"), "").trim()
-            if (q.isNotEmpty()) return ParsedCommand.SearchWeb(q)
-        }
-
         // 18. Open App ("YouTube khol", "YouTube khol de", "युटुब ओपन कर", "WhatsApp chalu karo", "open camera")
         val openIntentRegex = Regex("""(?i)\b(open|kholo|khol|chalao|chalu|launch|start)\b""")
         if (openIntentRegex.containsMatchIn(lower) || lower.contains("pe ja") || lower.contains("par ja")) {
@@ -342,7 +332,8 @@ object CommandParser {
                 c.contains("mein ") || c.contains("me ") || c.contains("karke") ||
                     c.contains("model") || c.contains("upload") || c.contains("download") ||
                     c.contains("unlimited") || c.contains("मॉडल") || c.contains("अपलोड") ||
-                    c.contains("अनलिमिटेड") || c.contains("करके")
+                    c.contains("अनलिमिटेड") || c.contains("करके") || c.contains("samajh") ||
+                    c.contains("dobara") || c.contains("search")
             }
             if (words.size in 1..3 && !looksLikeSentence) {
                 return ParsedCommand.OpenApp(resolveAppAlias(cleanedApp))
@@ -375,9 +366,75 @@ object CommandParser {
         return ParsedCommand.Unknown(trimmed)
     }
 
+    private fun parseSearchOrPlayCommand(text: String, lower: String): ParsedCommand? {
+        val hasYouTube = lower.contains("youtube") || lower.contains(" yt ") || lower.startsWith("yt ") || lower.endsWith(" yt")
+        val hasMaps = lower.contains("maps") || lower.contains("rasta") || lower.contains("directions") || lower.contains("navigate")
+        val hasSearchVerb = Regex("""(?i)\b(search|find|dhundho|dhundo|dhundh|dhund|dhoondo|dhoond|khojo|khoj|lookup|google)\b""").containsMatchIn(lower) ||
+            lower.contains("pata karo") || lower.contains("pata lagao") || lower.contains("look up")
+        val hasPlayVerb = Regex("""(?i)\b(play|bajao|baja|sunao|lagao|laga)\b""").containsMatchIn(lower)
+        val hasMusicOrVideoHint = Regex("""(?i)\b(song|songs|gaana|gana|gaane|music|video|videos|reel|reels|trailer|news|movie)\b""").containsMatchIn(lower)
+
+        val fillerWords = Regex(
+            """(?i)\b(youtube|yt|google|chrome|browser|maps|map|on|in|for|pe|par|per|mein|me|mai|ko|ke|ki|ka|se|search|find|lookup|look|up|dhundho|dhundo|dhundh|dhund|dhoondo|dhoond|khojo|khoj|pata|lagao|laga|play|bajao|baja|sunao|chalao|chala|dikhao|dikha|batao|bata|karo|kar|karna|kardo|karde|de|do|please|zara|bhai|yaar|mujhe|ek|open|kholo|khol|rasta|directions|navigate|to|toh|thoda|wala)\b"""
+        )
+
+        // A) Maps / Navigation search
+        if (hasMaps && (hasSearchVerb || lower.startsWith("navigate") || lower.contains("rasta") || lower.contains("directions") || lower.contains("pe ") || lower.contains("par ") || lower.contains("to "))) {
+            val dest = text.replace(fillerWords, " ").replace(Regex("""\s+"""), " ").trim()
+            if (dest.isNotEmpty()) return ParsedCommand.Navigate(dest)
+            return ParsedCommand.OpenApp("Maps")
+        }
+
+        // B) YouTube search / play
+        if (hasYouTube && (hasSearchVerb || hasPlayVerb || hasMusicOrVideoHint ||
+                lower.contains("chalao") || lower.contains("chala") || lower.contains("dikhao") ||
+                lower.contains("pe ") || lower.contains("par ") || lower.contains("per ") ||
+                lower.contains("mein ") || lower.contains("me "))
+        ) {
+            // Keep music/video descriptor words (e.g. "arijit singh song") for richer YouTube results!
+            val ytStrip = Regex(
+                """(?i)\b(youtube|yt|on|in|for|pe|par|per|mein|me|mai|search|find|dhundho|dhundo|dhundh|dhund|dhoondo|dhoond|khojo|khoj|play|bajao|baja|sunao|chalao|chala|lagao|laga|dikhao|dikha|karo|kar|karna|kardo|karde|kholo|khol|open|karke|de|do|please|zara|bhai|yaar|mujhe)\b"""
+            )
+            val q = text.replace(ytStrip, " ").replace(Regex("""\s+"""), " ").trim()
+            if (q.isNotEmpty()) return ParsedCommand.SearchYouTube(q)
+            return ParsedCommand.OpenApp("YouTube")
+        }
+
+        // C) Direct play/song/video request without explicitly saying "YouTube" ("play kesariya", "arijit singh gaana bajao")
+        if (hasPlayVerb || (hasMusicOrVideoHint && (lower.contains("dikhao") || lower.contains("chalao") || lower.contains("sunao") || hasSearchVerb))) {
+            val q = text.replace(
+                Regex("""(?i)\b(play|bajao|baja|sunao|chalao|chala|lagao|laga|dikhao|dikha|search|find|dhundho|dhundo|khojo|karo|kar|kardo|karde|de|do|please|zara|bhai|yaar|mujhe|ek|ko|pe|par|mein|me)\b"""),
+                " "
+            ).replace(Regex("""\s+"""), " ").trim()
+            if (q.isNotEmpty() && !lower.contains("video call")) {
+                return ParsedCommand.SearchYouTube(q)
+            }
+        }
+
+        // D) General Web / Google search — catches prefix ("search biryani"), infix ("google pe weather"),
+        // AND suffix ("biryani search", "biryani search karo", "virat kohli dhundho", "weather khojo")!
+        if (hasSearchVerb && !lower.contains("button")) {
+            val q = text.replace(fillerWords, " ").replace(Regex("""\s+"""), " ").trim()
+            if (q.isNotEmpty()) return ParsedCommand.SearchWeb(q)
+        }
+
+        // E) Natural Hinglish question/info search ("aaj ka mausam batao", "gold rate kya hai", "cricket score dikhao")
+        if (Regex("""(?i)\b(mausam|weather|news|khabar|score|price|rate|recipe|meaning|matlab|who is|what is|kaise banate|kahan hai)\b""").containsMatchIn(lower) &&
+            !lower.contains("time") && !lower.contains("battery") && !lower.contains("screen")
+        ) {
+            val q = text.replace(
+                Regex("""(?i)\b(google|pe|par|mein|me|batao|bata|dikhao|dikha|karo|kar|de|do|please|zara|bhai|yaar|mujhe)\b"""),
+                " "
+            ).replace(Regex("""\s+"""), " ").trim()
+            if (q.length >= 3) return ParsedCommand.SearchWeb(q)
+        }
+
+        return null
+    }
+
     private fun normalizeHinglish(raw: String): String {
         var s = raw.trim()
-        // Devanagari -> Hinglish action & app keywords (covers alternate Hindi STT spellings)
+        // Devanagari -> Hinglish action & app keywords (preserves actual query nouns untouched!)
         val devanagariMap = listOf(
             "यूट्यूब" to "youtube", "युट्यूब" to "youtube", "यूटुब" to "youtube", "युटुब" to "youtube", "यु ट्यूब" to "youtube",
             "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp", "व्हाट्सअप" to "whatsapp", "वाट्सएप" to "whatsapp", "वाट्सऐप" to "whatsapp",
@@ -385,19 +442,32 @@ object CommandParser {
             "फेसबुक" to "facebook", "टेलीग्राम" to "telegram", "स्पॉटिफाई" to "spotify",
             "गूगल" to "google", "क्रोम" to "chrome", "कैमरा" to "camera", "कैलकुलेटर" to "calculator",
             "सेटिंग्स" to "settings", "सेटिंग" to "settings", "गैलरी" to "gallery",
-            "मैप्स" to "maps", "मैप" to "maps", "प्ले स्टोर" to "play store",
+            "मैप्स" to "maps", "मैप" to "maps", "प्ले स्टोर" to "play store", "जीमेल" to "gmail",
             "ओपन" to "open", "खोलो" to "kholo", "खोल दो" to "khol do", "खोल दे" to "khol de", "खोल" to "khol",
             "चालू करो" to "chalu karo", "चालू कर" to "chalu kar", "चालू" to "chalu",
-            "बंद करो" to "band karo", "बंद" to "band", "चलाओ" to "chalao", "लगाओ" to "lagao", "दिखाओ" to "dikhao",
+            "बंद करो" to "band karo", "बंद" to "band", "चलाओ" to "chalao", "चला" to "chala",
+            "लगाओ" to "lagao", "लगा" to "laga", "दिखाओ" to "dikhao", "दिखा" to "dikha",
+            "बताओ" to "batao", "बता" to "bata", "बजाओ" to "bajao", "बजा" to "baja",
+            "सुनाओ" to "sunao", "गाना" to "gaana", "गाने" to "gaane", "सॉन्ग" to "song", "वीडियो" to "video",
             "नीचे स्क्रॉल" to "neeche scroll", "ऊपर स्क्रॉल" to "upar scroll",
-            "स्क्रॉल" to "scroll", "सर्च" to "search", "नीचे" to "neeche", "ऊपर" to "upar",
+            "स्क्रॉल" to "scroll", "स्वाइप" to "swipe", "सर्च" to "search", "खोजो" to "khojo", "खोज" to "khoj",
+            "ढूंढो" to "dhundho", "ढूँढो" to "dhundho", "ढूंढ" to "dhundh", "ढूँढ" to "dhundh",
+            "प्ले" to "play", "पता करो" to "pata karo", "पता लगाओ" to "pata lagao",
+            "नीचे" to "neeche", "ऊपर" to "upar", "थोड़ा" to "thoda", "ज़रा" to "zara", "जरा" to "zara",
             "पीछे जाओ" to "peeche jao", "पीछे" to "peeche", "वापस जाओ" to "wapis ja", "वापस" to "wapis",
-            "दबाओ" to "dabao", "क्लिक करो" to "click karo", "क्लिक" to "click",
-            "लिखो" to "likho", "टाइप करो" to "type", "लाइक" to "like",
+            "होम स्क्रीन" to "home screen", "होम" to "home", "बैक" to "back",
+            "दबाओ" to "dabao", "क्लिक करो" to "click karo", "क्लिक" to "click", "टैप" to "tap", "बटन" to "button",
+            "लिखो" to "likho", "टाइप करो" to "type", "टाइप" to "type", "लाइक" to "like",
             "सब्सक्राइब" to "subscribe", "स्किप" to "skip", "शेयर" to "share", "कमेंट" to "comment",
-            "भेजो" to "send", "टॉर्च" to "torch", "बैटरी" to "battery",
+            "भेजो" to "send", "टॉर्च" to "torch", "बैटरी" to "battery", "समय" to "time", "टाइम" to "time",
+            "अलार्म" to "alarm", "टाइमर" to "timer", "साइलेंट" to "silent", "वाइब्रेट" to "vibrate",
+            "वॉल्यूम" to "volume", "म्यूट" to "mute", "स्क्रीनशॉट" to "screenshot", "स्क्रीन" to "screen",
             "आवाज़" to "awaaz", "आवाज" to "awaaz", "मैसेज" to "message", "फ़ोन" to "phone", "फोन" to "phone",
-            "करो" to "karo", "कर" to "kar",
+            "माइक" to "mic", "चुप" to "chup", "रुक जाओ" to "ruk jao", "रुक" to "ruk", "बस" to "bas",
+            "अगला" to "next", "पिछला" to "previous", "रील" to "reel", "रास्ता" to "rasta",
+            "करना" to "karna", "करो" to "karo", "कर" to "kar", "दो" to "do", "दे" to "de",
+            "पर" to "par", "पे" to "pe", "में" to "mein", "को" to "ko", "भाई" to "bhai", "यार" to "yaar",
+            "और" to "aur", "नमस्ते" to "namaste", "हैलो" to "hello", "हेलो" to "hello", "धन्यवाद" to "thank you", "शुक्रिया" to "shukriya",
         )
         for ((src, dst) in devanagariMap) {
             if (s.contains(src)) s = s.replace(src, " $dst ")
@@ -413,7 +483,8 @@ object CommandParser {
             Regex("""(?i)\bspoti\s+fy\b""") to "spotify",
             Regex("""(?i)\b(gogle|gugle|goggle)\b""") to "google",
             Regex("""(?i)\b(scrol|skrol|skroll)\b""") to "scroll",
-            Regex("""(?i)\b(sarch|sarsh|serch)\b""") to "search",
+            Regex("""(?i)\b(sarch|sarsh|serch|sharch|surch)\b""") to "search",
+            Regex("""(?i)\b(dhundo|dhoondho|dhoondo|dhoondh|dhund)\b""") to "dhundho",
             Regex("""(?i)\b(subskribe|subscrib|sub scribe)\b""") to "subscribe",
             Regex("""(?i)\b(komment|koment)\b""") to "comment",
             Regex("""(?i)\b(niche|neche|nichi)\b""") to "neeche",
@@ -424,6 +495,8 @@ object CommandParser {
             Regex("""(?i)\b(karsor|curser|carsor)\b""") to "cursor",
             Regex("""(?i)\b(aawaz|awaz|avaaz)\b""") to "awaaz",
             Regex("""(?i)\b(kr|kro)\b""") to "karo",
+            Regex("""(?i)\b(krdo|kardo)\b""") to "kar do",
+            Regex("""(?i)\b(krde|karde)\b""") to "kar de",
             Regex("""(?i)\b(mick|maik)\b""") to "mic",
         )
         for ((pattern, replacement) in regexFixes) {

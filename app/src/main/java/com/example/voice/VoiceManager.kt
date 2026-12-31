@@ -4,10 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
+import com.example.core.HindiSpeechFormatter
 import com.example.data.local.VoiceLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,12 +21,14 @@ import java.util.Locale
 
 data class VoiceUiState(
     val isListening: Boolean = false,
+    val continuousActive: Boolean = false,
     val isAvailable: Boolean = false,
     val onDeviceSpeechAvailable: Boolean = false,
     val ttsReady: Boolean = false,
     val hindiTtsAvailable: Boolean = false,
     val rmsNormalized: Float = 0f,
     val partialText: String = "",
+    val lastHeardText: String = "",
     val lastError: String? = null,
 )
 
@@ -33,6 +40,15 @@ class VoiceManager(
     private var textToSpeech: TextToSpeech? = null
     private var triedStandardFallback = false
     private var triedLocaleFallback = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingResumeRunnable: Runnable? = null
+
+    @Volatile private var activeLanguage: VoiceLanguage = VoiceLanguage.AUTO_HINGLISH
+    @Volatile private var continuousEnabled: Boolean = true
+    @Volatile private var handsFreeSession: Boolean = false
+    @Volatile private var isTtsSpeaking: Boolean = false
+    @Volatile private var lastSpokenText: String = ""
+    @Volatile private var lastSpokenAtMs: Long = 0L
 
     private val onDeviceAvailable: Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -63,7 +79,29 @@ class VoiceManager(
                     if (tts != null) {
                         val hiStatus = tts.isLanguageAvailable(Locale.forLanguageTag("hi-IN"))
                         hindiReady = hiStatus >= TextToSpeech.LANG_AVAILABLE
-                        applyBestTtsVoice(tts, VoiceLanguage.AUTO_HINGLISH)
+                        applyBestTtsVoice(tts, activeLanguage)
+                        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                isTtsSpeaking = true
+                                cancelScheduledResume()
+                            }
+
+                            override fun onDone(utteranceId: String?) {
+                                isTtsSpeaking = false
+                                lastSpokenAtMs = System.currentTimeMillis()
+                                if (handsFreeSession && continuousEnabled) {
+                                    scheduleResume(750L)
+                                }
+                            }
+
+                            override fun onError(utteranceId: String?) {
+                                isTtsSpeaking = false
+                                lastSpokenAtMs = System.currentTimeMillis()
+                                if (handsFreeSession && continuousEnabled) {
+                                    scheduleResume(750L)
+                                }
+                            }
+                        })
                     }
                 }
                 _state.value = _state.value.copy(ttsReady = ready, hindiTtsAvailable = hindiReady)
@@ -73,24 +111,74 @@ class VoiceManager(
         }
     }
 
-    fun startListening(language: VoiceLanguage) {
+    fun setContinuousMode(enabled: Boolean) {
+        continuousEnabled = enabled
+        if (!enabled) {
+            handsFreeSession = false
+            cancelScheduledResume()
+            _state.value = _state.value.copy(continuousActive = false)
+        }
+    }
+
+    fun startListening(language: VoiceLanguage, keepContinuous: Boolean = true) {
+        activeLanguage = language
         if (!standardAvailable && !onDeviceAvailable) {
             _state.value = _state.value.copy(
                 isAvailable = false,
                 isListening = false,
+                continuousActive = false,
                 lastError = "Speech recognition service phone mein installed nahi hai.",
             )
             return
         }
+        cancelScheduledResume()
+        if (isTtsSpeaking) {
+            runCatching { textToSpeech?.stop() }
+            isTtsSpeaking = false
+        }
+        handsFreeSession = keepContinuous && continuousEnabled
         triedStandardFallback = false
         triedLocaleFallback = false
-        // Prefer standard Speech Services so Hindi/Hinglish never crashes with Error 13 when offline pack is absent
+        _state.value = _state.value.copy(continuousActive = handsFreeSession)
         val preferOnDevice = !standardAvailable && onDeviceAvailable
         startListeningInternal(language.localeTag, preferOnDevice)
     }
 
+    private fun scheduleResume(delayMs: Long) {
+        cancelScheduledResume()
+        if (!handsFreeSession || !continuousEnabled || isTtsSpeaking) return
+        val r = Runnable {
+            if (handsFreeSession && continuousEnabled && !isTtsSpeaking) {
+                triedStandardFallback = false
+                triedLocaleFallback = false
+                val preferOnDevice = !standardAvailable && onDeviceAvailable
+                startListeningInternal(activeLanguage.localeTag, preferOnDevice)
+            }
+        }
+        pendingResumeRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelScheduledResume() {
+        pendingResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingResumeRunnable = null
+    }
+
+    private fun isSelfEcho(heard: String): Boolean {
+        val prev = lastSpokenText
+        if (prev.isBlank()) return false
+        if (isTtsSpeaking) return true
+        val age = System.currentTimeMillis() - lastSpokenAtMs
+        if (age > 12_000L) return false
+        val hWords = heard.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.length >= 3 }.toSet()
+        val pWords = prev.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.length >= 3 }.toSet()
+        if (hWords.size < 2 || pWords.isEmpty()) return false
+        val overlap = hWords.count { it in pWords }.toFloat() / hWords.size.toFloat()
+        return overlap >= 0.5f
+    }
+
     private fun startListeningInternal(localeTag: String, useOnDevice: Boolean) {
-        stopListening()
+        destroyRecognizerOnly()
 
         try {
             val recognizer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && useOnDevice) {
@@ -129,7 +217,6 @@ class VoiceManager(
                 }
 
                 override fun onError(error: Int) {
-                    // Auto-recover from Error 13 (ERROR_LANGUAGE_UNAVAILABLE) / Error 12 (NOT_SUPPORTED)
                     if ((error == 13 || error == 12 || error == 14 || error == 11) && useOnDevice && !triedStandardFallback) {
                         triedStandardFallback = true
                         startListeningInternal(localeTag, useOnDevice = false)
@@ -148,6 +235,25 @@ class VoiceManager(
                         }
                     }
 
+                    val isSilent = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    val isFatal = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+                        error == 12 || error == 13
+                    val isBusyOrNet = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                        error == SpeechRecognizer.ERROR_NETWORK ||
+                        error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+
+                    if (handsFreeSession && continuousEnabled && !isFatal) {
+                        _state.value = _state.value.copy(
+                            isListening = true,
+                            continuousActive = true,
+                            rmsNormalized = 0.08f,
+                            lastError = if (isBusyOrNet) "Mic reconnect ho raha hai…" else null,
+                        )
+                        scheduleResume(if (isBusyOrNet) 1100L else if (isSilent) 320L else 600L)
+                        return
+                    }
+
                     val message = when (error) {
                         SpeechRecognizer.ERROR_AUDIO -> "Mic audio error — dobara try karein."
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission zaroori hai."
@@ -161,8 +267,8 @@ class VoiceManager(
                     }
                     _state.value = _state.value.copy(
                         isListening = false,
+                        continuousActive = false,
                         rmsNormalized = 0f,
-                        partialText = "",
                         lastError = if (error == SpeechRecognizer.ERROR_CLIENT) null else message,
                     )
                 }
@@ -170,14 +276,44 @@ class VoiceManager(
                 override fun onResults(results: Bundle?) {
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val best = matches?.firstOrNull()?.trim().orEmpty()
+                    if (best.isEmpty()) {
+                        if (handsFreeSession && continuousEnabled) {
+                            scheduleResume(350L)
+                        } else {
+                            _state.value = _state.value.copy(isListening = false, rmsNormalized = 0f)
+                        }
+                        return
+                    }
+
+                    if (isSelfEcho(best)) {
+                        if (handsFreeSession && continuousEnabled && !isTtsSpeaking) {
+                            scheduleResume(650L)
+                        }
+                        return
+                    }
+
+                    val lower = best.lowercase(Locale.ROOT)
+                    if (lower in listOf(
+                            "mic band", "mic off", "stop listening", "sunna band",
+                            "माइक बंद", "सुनना बंद", "चुप रहो", "chup", "chup raho",
+                        )
+                    ) {
+                        handsFreeSession = false
+                        cancelScheduledResume()
+                    }
+
                     _state.value = _state.value.copy(
-                        isListening = false,
+                        isListening = handsFreeSession && continuousEnabled,
+                        continuousActive = handsFreeSession && continuousEnabled,
                         rmsNormalized = 0f,
                         partialText = "",
+                        lastHeardText = best,
                         lastError = null,
                     )
-                    if (best.isNotEmpty()) {
-                        onFinalTranscript(best)
+                    onFinalTranscript(best)
+                    // Fallback resume in case TTS is disabled or doesn't emit onDone
+                    if (handsFreeSession && continuousEnabled) {
+                        scheduleResume(6500L)
                     }
                 }
 
@@ -185,7 +321,7 @@ class VoiceManager(
                     val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
                     if (partial.isNotEmpty()) {
-                        _state.value = _state.value.copy(partialText = partial)
+                        _state.value = _state.value.copy(partialText = partial, lastHeardText = partial)
                     }
                 }
 
@@ -198,8 +334,11 @@ class VoiceManager(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, useOnDevice)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
             }
             _state.value = _state.value.copy(isListening = true, lastError = null, partialText = "")
             recognizer.startListening(intent)
@@ -207,9 +346,12 @@ class VoiceManager(
             if (useOnDevice && !triedStandardFallback) {
                 triedStandardFallback = true
                 startListeningInternal(localeTag, useOnDevice = false)
+            } else if (handsFreeSession && continuousEnabled) {
+                scheduleResume(1000L)
             } else {
                 _state.value = _state.value.copy(
                     isListening = false,
+                    continuousActive = false,
                     rmsNormalized = 0f,
                     lastError = e.localizedMessage ?: "Mic start nahi ho paya.",
                 )
@@ -217,30 +359,54 @@ class VoiceManager(
         }
     }
 
-    fun stopListening() {
+    private fun destroyRecognizerOnly() {
         try {
             speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         } catch (_: Exception) { }
         speechRecognizer = null
-        _state.value = _state.value.copy(isListening = false, rmsNormalized = 0f, partialText = "")
+    }
+
+    fun stopListening() {
+        handsFreeSession = false
+        cancelScheduledResume()
+        destroyRecognizerOnly()
+        _state.value = _state.value.copy(
+            isListening = false,
+            continuousActive = false,
+            rmsNormalized = 0f,
+            partialText = "",
+        )
     }
 
     fun speak(text: String, language: VoiceLanguage, rate: Float, enabled: Boolean) {
-        if (!enabled || text.isBlank() || !_state.value.ttsReady) return
+        activeLanguage = language
+        if (!enabled || text.isBlank() || !_state.value.ttsReady) {
+            if (handsFreeSession && continuousEnabled) {
+                scheduleResume(450L)
+            }
+            return
+        }
         try {
             val tts = textToSpeech ?: return
+            val spoken = HindiSpeechFormatter.formatForTts(text, language)
+            lastSpokenText = "$text $spoken"
+            lastSpokenAtMs = System.currentTimeMillis()
             applyBestTtsVoice(tts, language)
-            tts.setSpeechRate(rate.coerceIn(0.7f, 1.6f))
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "macdive_reply")
-        } catch (_: Exception) { }
+            tts.setPitch(1.0f)
+            tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
+            tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_reply_${System.currentTimeMillis()}")
+        } catch (_: Exception) {
+            if (handsFreeSession && continuousEnabled) scheduleResume(600L)
+        }
     }
 
     fun stopSpeaking() {
         try {
             textToSpeech?.stop()
         } catch (_: Exception) { }
+        isTtsSpeaking = false
     }
 
     fun clearError() {
@@ -258,13 +424,13 @@ class VoiceManager(
 
     companion object {
         /**
-         * Selects the most natural Indian Hindi (hi-IN) voice for BOTH Hindi and Hinglish replies
-         * so Hindi words never sound awkwardly accented by an English TTS voice.
+         * Selects the highest-quality natural Indian Hindi (hi-IN) voice for BOTH Hindi and Hinglish
+         * replies, prioritizing high-quality neural voices (QUALITY_HIGH / VERY_HIGH) so speech sounds
+         * smooth and human instead of robotic.
          */
         fun applyBestTtsVoice(tts: TextToSpeech, language: VoiceLanguage) {
             val preferredTags = when (language) {
-                VoiceLanguage.HINDI -> listOf("hi-IN", "en-IN", "en-US")
-                VoiceLanguage.AUTO_HINGLISH -> listOf("hi-IN", "en-IN", "en-US")
+                VoiceLanguage.HINDI, VoiceLanguage.AUTO_HINGLISH -> listOf("hi-IN", "en-IN", "en-US")
                 VoiceLanguage.ENGLISH_IN -> listOf("en-IN", "hi-IN", "en-US")
                 VoiceLanguage.ENGLISH_US -> listOf("en-US", "en-IN")
             }
@@ -273,12 +439,19 @@ class VoiceManager(
                 val avail = runCatching { tts.isLanguageAvailable(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
                 if (avail >= TextToSpeech.LANG_AVAILABLE) {
                     tts.language = locale
-                    // Prefer an installed offline voice for zero-lag natural playback
                     runCatching {
-                        val bestVoice = tts.voices
+                        val candidates = tts.voices
                             ?.filter { it.locale.language == locale.language && it.locale.country == locale.country }
-                            ?.sortedWith(compareBy({ it.isNetworkConnectionRequired }, { -it.quality }))
-                            ?.firstOrNull()
+                            .orEmpty()
+                        // Prefer high-quality offline voice -> high-quality online neural voice -> best remaining offline
+                        val bestVoice = candidates
+                            .sortedWith(
+                                compareByDescending<Voice> { it.quality >= Voice.QUALITY_HIGH && !it.isNetworkConnectionRequired }
+                                    .thenByDescending { it.quality >= Voice.QUALITY_HIGH }
+                                    .thenBy { it.isNetworkConnectionRequired }
+                                    .thenByDescending { it.quality }
+                            )
+                            .firstOrNull()
                         if (bestVoice != null) tts.voice = bestVoice
                     }
                     return

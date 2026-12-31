@@ -42,6 +42,7 @@ import com.example.core.CursorAgentBus
 import com.example.core.CursorAgentEvent
 import com.example.core.DeviceController
 import com.example.core.GuardRuntimeState
+import com.example.core.HindiSpeechFormatter
 import com.example.core.HinglishAssistantBrain
 import com.example.core.LocalLlmEngine
 import com.example.core.ParsedCommand
@@ -69,6 +70,9 @@ class FloatingOrbService : Service() {
 
     private var windowManager: WindowManager? = null
     private var hudView: View? = null
+    private var transcriptCardView: View? = null
+    private var transcriptUserView: TextView? = null
+    private var transcriptReplyView: TextView? = null
     private var cursorView: GlowingCursorOverlayView? = null
     private var statusTextView: TextView? = null
     private var statusDotView: View? = null
@@ -85,13 +89,17 @@ class FloatingOrbService : Service() {
 
     @Volatile private var bubbleEnabled: Boolean = true
     @Volatile private var continuousEnabled: Boolean = true
+    @Volatile private var handsFreeActive: Boolean = false
     @Volatile private var shouldRearmAfterTts: Boolean = false
     @Volatile private var isTtsSpeaking: Boolean = false
     @Volatile private var stopRequested: Boolean = false
     @Volatile private var lastSpokenText: String = ""
     @Volatile private var lastSpokenAtMs: Long = 0L
-    private var unknownStreak: Int = 0
+    private var lastHeardUserText: String = ""
     private var pendingRearmRunnable: Runnable? = null
+    private val hideTranscriptRunnable = Runnable {
+        transcriptCardView?.visibility = View.GONE
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -118,13 +126,13 @@ class FloatingOrbService : Service() {
                     override fun onError(utteranceId: String?) {
                         isTtsSpeaking = false
                         lastSpokenAtMs = System.currentTimeMillis()
-                        if (shouldRearmAfterTts) scheduleVoiceRearm(950L, 0)
+                        if (shouldRearmAfterTts && handsFreeActive) scheduleVoiceRearm(750L, 0)
                     }
                     override fun onDone(utteranceId: String?) {
                         isTtsSpeaking = false
                         lastSpokenAtMs = System.currentTimeMillis()
-                        // Generous 950ms cooldown so room echo never triggers the mic!
-                        if (shouldRearmAfterTts) scheduleVoiceRearm(950L, 0)
+                        // 750ms cooldown prevents room speaker reverb from triggering the mic
+                        if (shouldRearmAfterTts && handsFreeActive) scheduleVoiceRearm(750L, 0)
                     }
                 })
             }
@@ -132,6 +140,7 @@ class FloatingOrbService : Service() {
 
         startForegroundNotification()
         attachCursorOverlay()
+        attachTranscriptOverlay()
         attachHudOverlay()
         GuardRuntimeState.setOrbServiceRunning(true)
 
@@ -141,10 +150,14 @@ class FloatingOrbService : Service() {
                 bubbleEnabled = s.cursorBubbleEnabled
                 continuousEnabled = s.continuousListeningEnabled
                 cursorView?.setBubbleEnabled(s.cursorBubbleEnabled)
+                if (!s.continuousListeningEnabled) {
+                    handsFreeActive = false
+                    cancelPendingRearm()
+                }
             }
         }
 
-        // Auto-hide cursor & HUD inside protected banking/UPI apps
+        // Auto-hide cursor, transcript & HUD inside protected banking/UPI apps
         serviceScope.launch {
             GuardRuntimeState.activeProtectedPackage.collectLatest { pkg ->
                 val hide = pkg != null &&
@@ -153,11 +166,15 @@ class FloatingOrbService : Service() {
                 val vis = if (hide) View.GONE else View.VISIBLE
                 cursorView?.visibility = vis
                 hudView?.visibility = vis
-                if (hide) cancelPendingRearm()
+                if (hide) {
+                    transcriptCardView?.visibility = View.GONE
+                    handsFreeActive = false
+                    cancelPendingRearm()
+                }
             }
         }
 
-        // Listen for live cursor coordinates & status updates
+        // Listen for live cursor coordinates, full transcripts & status updates
         serviceScope.launch {
             CursorAgentBus.events.collectLatest { event ->
                 when (event) {
@@ -175,7 +192,19 @@ class FloatingOrbService : Service() {
                     }
                     is CursorAgentEvent.HudStatus -> {
                         updateHud(event.text, event.isListening, event.isBlocked)
-                        // Do NOT pop cursor bubble in middle of screen just for mic listening status!
+                    }
+                    is CursorAgentEvent.LiveTranscript -> {
+                        lastHeardUserText = event.userText
+                        showTranscriptOverlay(
+                            userText = event.userText,
+                            replyText = event.replyText,
+                            autoHideMs = if (event.isListening) null else 5500L,
+                        )
+                        updateHud(
+                            if (event.isListening) "Listening…" else "Done",
+                            isListening = event.isListening,
+                            isBlocked = event.isBlocked,
+                        )
                     }
                 }
             }
@@ -194,10 +223,20 @@ class FloatingOrbService : Service() {
             }
             ACTION_CAPTURE_ENDED -> {
                 val wasSilent = intent.getBooleanExtra(EXTRA_WAS_SILENT, false)
-                val streak = intent.getIntExtra(VoiceCaptureActivity.EXTRA_SILENT_STREAK, 99)
-                // Gentle safety cap: auto-rearm up to 2 silent retries so continuous mode feels natural without infinite drain
-                if (continuousEnabled && wasSilent && streak < 3 && !stopRequested && !isGuardActive()) {
-                    scheduleVoiceRearm(900L, streak)
+                val needsBackoff = intent.getBooleanExtra(EXTRA_NEEDS_BACKOFF, false)
+                val stopAll = intent.getBooleanExtra(EXTRA_STOP_ALL, false)
+                val streak = intent.getIntExtra(VoiceCaptureActivity.EXTRA_SILENT_STREAK, 0)
+                if (stopAll) {
+                    handsFreeActive = false
+                    cancelPendingRearm()
+                } else if (handsFreeActive && continuousEnabled && !stopRequested && !isGuardActive()) {
+                    // NEVER silently turn off! Keep listening hands-free with gentle backoff.
+                    val retryDelay = when {
+                        needsBackoff -> 1150L
+                        wasSilent -> 350L
+                        else -> 500L
+                    }
+                    scheduleVoiceRearm(retryDelay, streak)
                 }
             }
         }
@@ -224,19 +263,26 @@ class FloatingOrbService : Service() {
         val pWords = prev.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.length >= 3 }.toSet()
         if (hWords.size < 2 || pWords.isEmpty()) return false
         val overlap = hWords.count { it in pWords }.toFloat() / hWords.size.toFloat()
-        return overlap >= 0.5f
+        return overlap >= 0.55f
     }
 
     private fun scheduleVoiceRearm(delayMs: Long, nextStreak: Int) {
-        if (!continuousEnabled || stopRequested || isGuardActive() || isTtsSpeaking) return
-        cancelPendingRearm()
+        if (!continuousEnabled || !handsFreeActive || stopRequested || isGuardActive() || isTtsSpeaking) return
+        pendingRearmRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
-            if (!stopRequested && continuousEnabled && !isGuardActive() && !isTtsSpeaking && !VoiceCaptureActivity.isCaptureActive) {
+            if (!stopRequested && handsFreeActive && continuousEnabled && !isGuardActive() && !isTtsSpeaking && !VoiceCaptureActivity.isCaptureActive) {
                 launchIsolatedVoiceCapture(nextStreak)
             }
         }
         pendingRearmRunnable = runnable
         mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun startOrResumeHandsFree() {
+        stopRequested = false
+        handsFreeActive = continuousEnabled
+        cancelPendingRearm()
+        launchIsolatedVoiceCapture(0)
     }
 
     private fun launchIsolatedVoiceCapture(silentStreak: Int = 0) {
@@ -256,17 +302,21 @@ class FloatingOrbService : Service() {
 
     private suspend fun executeOverlayCommand(rawText: String) {
         if (isSelfEcho(rawText)) {
-            updateHud("MACdive ready", isListening = false, isBlocked = false)
+            updateHud(if (handsFreeActive) "Listening…" else "Ready", isListening = handsFreeActive, isBlocked = false)
+            if (handsFreeActive && continuousEnabled && !stopRequested && !isGuardActive()) {
+                scheduleVoiceRearm(750L, 0)
+            }
             return
         }
         val s = settingsRepository.settingsFlow.first()
         val userLog = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(rawText) else rawText
+        lastHeardUserText = userLog
         repository.addLog(userLog, isUser = true, actionLabel = "CURSOR")
+        showTranscriptOverlay(userText = userLog, replyText = "", autoHideMs = null)
 
         val steps = HinglishAssistantBrain.splitChainedSteps(rawText, s.activeEngine)
         var lastReply = ""
         var lastBlocked = false
-        var wasUnknown = false
 
         for ((idx, step) in steps.withIndex()) {
             val parsed = CommandParser.parse(step, s.activeEngine, s.bankingGuardEnabled)
@@ -283,6 +333,7 @@ class FloatingOrbService : Service() {
                 is ParsedCommand.CursorDemo -> deviceController.runCursorDemo()
                 is ParsedCommand.OpenSystemAssistant -> {
                     stopRequested = true
+                    handsFreeActive = false
                     deviceController.launchSystemAssistant()
                 }
                 is ParsedCommand.Torch -> deviceController.setTorch(parsed.on).getOrElse { "Torch unavailable." }
@@ -301,10 +352,12 @@ class FloatingOrbService : Service() {
                 is ParsedCommand.SetAlarm -> deviceController.setAlarm(parsed.hour, parsed.minute, parsed.label)
                 is ParsedCommand.Call -> {
                     stopRequested = true
+                    handsFreeActive = false
                     deviceController.openDialer(parsed.target)
                 }
                 is ParsedCommand.Sms -> {
                     stopRequested = true
+                    handsFreeActive = false
                     deviceController.composeSms(parsed.recipient, parsed.message)
                 }
                 is ParsedCommand.SearchYouTube -> deviceController.searchYouTube(parsed.query)
@@ -318,66 +371,72 @@ class FloatingOrbService : Service() {
                 is ParsedCommand.ToggleOrb -> {
                     if (!parsed.enable) {
                         stopRequested = true
+                        handsFreeActive = false
                         stopSelf()
                     }
                     if (parsed.enable) "Cursor active hai." else "Live cursor band kar diya."
                 }
-                is ParsedCommand.Help -> "Bolo: Search dabao, likho hello, thoda neeche, ya agla reel."
+                is ParsedCommand.Help -> "Bolo: YouTube pe songs search karo, virat kohli dhundho, thoda neeche, ya wapis ja."
                 is ParsedCommand.ScheduleTask -> "Tasks schedule karne ke liye MACdive app kholo."
                 is ParsedCommand.Unknown -> {
                     val lower = parsed.raw.trim().lowercase(Locale.ROOT)
                     if (lower in listOf(
                             "chup", "chup raho", "chup ho ja", "stop talking", "ruk jao", "bas",
                             "bas kar", "shant", "be quiet", "stop listening", "auto mic band",
-                            "sunna band", "mic band",
+                            "sunna band", "mic band", "माइक बंद", "सुनना बंद", "चुप रहो", "रुक जाओ",
                         )
                     ) {
                         stopRequested = true
+                        handsFreeActive = false
                         runCatching { textToSpeech?.stop() }
-                    }
-                    val conv = HinglishAssistantBrain.respondConversational(
-                        raw = parsed.raw,
-                        engine = s.activeEngine,
-                        batteryPercent = deviceController.snapshot.value.batteryPercent,
-                    )
-                    if (conv != null) {
-                        conv
-                    } else if (LocalLlmEngine.isReady) {
-                        updateHud("Soch raha hoon…", isListening = false, isBlocked = false)
-                        val ai = LocalLlmEngine.generateHinglishReply(
-                            userText = parsed.raw,
-                            language = s.voiceLanguage,
-                        ).getOrNull()
-                        if (ai != null) {
-                            when (val cmd = ai.action) {
-                                is ParsedCommand.OpenApp -> deviceController.launchAppByName(cmd.appName)
-                                is ParsedCommand.ClickScreen -> deviceController.clickScreenText(cmd.target)
-                                is ParsedCommand.TypeOnScreen -> deviceController.typeOnScreen(cmd.text, cmd.submit)
-                                is ParsedCommand.ScrollScreen -> deviceController.scrollScreen(cmd.direction)
-                                is ParsedCommand.AccessibilityGlobal -> deviceController.performAccessibilityAction(cmd.action)
-                                is ParsedCommand.ReadScreen -> deviceController.readScreen()
-                                else -> Unit
-                            }
-                            ai.text
-                        } else {
-                            "Local AI samajh nahi paya — phir se bolna."
-                        }
+                        HindiSpeechFormatter.listeningStoppedReply(s.voiceLanguage)
                     } else {
-                        wasUnknown = true
-                        "Samajh nahi aaya."
+                        val conv = HinglishAssistantBrain.respondConversational(
+                            raw = parsed.raw,
+                            engine = s.activeEngine,
+                            batteryPercent = deviceController.snapshot.value.batteryPercent,
+                        )
+                        if (conv != null) {
+                            conv
+                        } else if (LocalLlmEngine.isReady) {
+                            updateHud("Soch raha hoon…", isListening = false, isBlocked = false)
+                            val ai = LocalLlmEngine.generateHinglishReply(
+                                userText = parsed.raw,
+                                language = s.voiceLanguage,
+                            ).getOrNull()
+                            if (ai != null) {
+                                when (val cmd = ai.action) {
+                                    is ParsedCommand.OpenApp -> deviceController.launchAppByName(cmd.appName)
+                                    is ParsedCommand.ClickScreen -> deviceController.clickScreenText(cmd.target)
+                                    is ParsedCommand.TypeOnScreen -> deviceController.typeOnScreen(cmd.text, cmd.submit)
+                                    is ParsedCommand.ScrollScreen -> deviceController.scrollScreen(cmd.direction)
+                                    is ParsedCommand.AccessibilityGlobal -> deviceController.performAccessibilityAction(cmd.action)
+                                    is ParsedCommand.ReadScreen -> deviceController.readScreen()
+                                    else -> Unit
+                                }
+                                ai.text
+                            } else {
+                                HindiSpeechFormatter.shortUnknownReply(s.voiceLanguage)
+                            }
+                        } else {
+                            HindiSpeechFormatter.shortUnknownReply(s.voiceLanguage)
+                        }
                     }
                 }
             }
 
-            if (parsed !is ParsedCommand.Unknown) {
-                unknownStreak = 0
-            }
             val safeReply = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(reply) else reply
             repository.addLog(safeReply, isUser = false, isBlocked = blocked, actionLabel = "CURSOR")
-            updateHud(safeReply.take(28), isListening = false, isBlocked = blocked)
-            // Only show speech caption beside pointer if user actually triggered a cursor/screen action
+            // Show FULL spoken text + FULL reply in the expandable overlay card!
+            showTranscriptOverlay(
+                userText = userLog,
+                replyText = safeReply,
+                autoHideMs = if (handsFreeActive) 6500L else 5500L,
+            )
+            updateHud(if (blocked) "Blocked" else "Done", isListening = false, isBlocked = blocked)
+            // Keep pointer caption brief beside the cursor arrow when a cursor/screen action fires
             if (bubbleEnabled && !blocked && parsed !is ParsedCommand.Unknown) {
-                cursorView?.setLiveSpeechCaption(safeReply.take(36))
+                cursorView?.setLiveSpeechCaption(safeReply.take(40))
             }
             lastReply = safeReply
             lastBlocked = blocked
@@ -389,26 +448,24 @@ class FloatingOrbService : Service() {
             }
         }
 
-        if (wasUnknown) {
-            unknownStreak++
-        }
-        // Never spin endlessly on misunderstood noise — stop auto-rearm after 2 misses
+        // Stay continuously ON hands-free as long as user hasn't stopped it or entered a protected app!
         val allowAutoRearm = s.continuousListeningEnabled &&
+            handsFreeActive &&
             !stopRequested &&
             !lastBlocked &&
-            !isGuardActive() &&
-            unknownStreak < 2
+            !isGuardActive()
         shouldRearmAfterTts = allowAutoRearm
         if (s.ttsEnabled && ttsReady && lastReply.isNotBlank()) {
-            lastSpokenText = lastReply
+            val formatted = HindiSpeechFormatter.formatForTts(lastReply, s.voiceLanguage)
+            lastSpokenText = "$lastReply $formatted"
             lastSpokenAtMs = System.currentTimeMillis()
             speakOut(lastReply, s.voiceLanguage, s.speechRate, true)
             // Generous fallback ONLY if TTS engine never invokes onStart/onDone
             if (allowAutoRearm) {
-                scheduleVoiceRearm(9_000L, 0)
+                scheduleVoiceRearm(8_500L, 0)
             }
         } else if (allowAutoRearm) {
-            scheduleVoiceRearm(1100L, 0)
+            scheduleVoiceRearm(650L, 0)
         }
     }
 
@@ -416,10 +473,42 @@ class FloatingOrbService : Service() {
         if (!enabled || !ttsReady || text.isBlank()) return
         try {
             val tts = textToSpeech ?: return
+            val spoken = HindiSpeechFormatter.formatForTts(text, language)
             VoiceManager.applyBestTtsVoice(tts, language)
-            tts.setSpeechRate(rate.coerceIn(0.7f, 1.6f))
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "macdive_hud_${System.currentTimeMillis()}")
+            tts.setPitch(1.0f)
+            tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
+            tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_hud_${System.currentTimeMillis()}")
         } catch (_: Exception) { }
+    }
+
+    private fun showTranscriptOverlay(userText: String, replyText: String, autoHideMs: Long?) {
+        mainHandler.removeCallbacks(hideTranscriptRunnable)
+        val cleanUser = userText.trim()
+        val cleanReply = replyText.trim()
+        if (cleanUser.isEmpty() && cleanReply.isEmpty()) {
+            transcriptCardView?.visibility = View.GONE
+            return
+        }
+        transcriptUserView?.apply {
+            if (cleanUser.isNotEmpty()) {
+                visibility = View.VISIBLE
+                text = "Aapne kaha: \"$cleanUser\""
+            } else {
+                visibility = View.GONE
+            }
+        }
+        transcriptReplyView?.apply {
+            if (cleanReply.isNotEmpty()) {
+                visibility = View.VISIBLE
+                text = "MACdive: $cleanReply"
+            } else {
+                visibility = View.GONE
+            }
+        }
+        transcriptCardView?.visibility = View.VISIBLE
+        if (autoHideMs != null) {
+            mainHandler.postDelayed(hideTranscriptRunnable, autoHideMs)
+        }
     }
 
     private fun updateHud(text: String, isListening: Boolean, isBlocked: Boolean) {
@@ -500,16 +589,79 @@ class FloatingOrbService : Service() {
         } catch (_: Exception) { }
     }
 
+    private fun attachTranscriptOverlay() {
+        val density = resources.displayMetrics.density
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding((14 * density).toInt(), (10 * density).toInt(), (14 * density).toInt(), (10 * density).toInt())
+            elevation = 14 * density
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 18 * density
+                setColor(Color.parseColor("#F00A101B"))
+                setStroke((1.2f * density).toInt(), Color.parseColor("#7722D3EE"))
+            }
+        }
+        val userTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#67E8F9"))
+            textSize = 13f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            maxLines = 6
+            // Never truncate spoken text with ellipsis!
+            ellipsize = null
+        }
+        val replyTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#F1F5F9"))
+            textSize = 12.5f
+            maxLines = 6
+            ellipsize = null
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = (5 * density).toInt()
+            }
+        }
+        card.addView(userTv)
+        card.addView(replyTv)
+        transcriptUserView = userTv
+        transcriptReplyView = replyTv
+
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val cardWidth = (resources.displayMetrics.widthPixels - (28 * density).toInt()).coerceAtLeast((240 * density).toInt())
+        val params = WindowManager.LayoutParams(
+            cardWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = (resources.displayMetrics.heightPixels * 0.14f).toInt().coerceAtLeast((96 * density).toInt()) + (62 * density).toInt()
+        }
+        runCatching {
+            windowManager?.addView(card, params)
+            transcriptCardView = card
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun attachHudOverlay() {
         val density = resources.displayMetrics.density
         val padH = (12 * density).toInt()
-        val padV = (7 * density).toInt()
+        val padV = (5 * density).toInt()
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(padH, padV, (8 * density).toInt(), padV)
+            setPadding(padH, padV, (4 * density).toInt(), padV)
             elevation = 16 * density
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -534,11 +686,11 @@ class FloatingOrbService : Service() {
         val label = TextView(this).apply {
             text = "Ready"
             setTextColor(Color.parseColor("#F1F5F9"))
-            textSize = 11f
+            textSize = 11.5f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            maxWidth = (108 * density).toInt()
+            maxWidth = (112 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -549,31 +701,27 @@ class FloatingOrbService : Service() {
         statusTextView = label
 
         val micBtn = ImageView(this).apply {
-            val s = (42 * density).toInt()
-            val p = (9 * density).toInt()
+            val s = (48 * density).toInt()
+            val p = (12 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(s, s).apply {
-                rightMargin = (6 * density).toInt()
+                rightMargin = (4 * density).toInt()
             }
             setPadding(p, p, p, p)
             setImageResource(android.R.drawable.ic_btn_speak_now)
             setColorFilter(Color.parseColor("#67E8F9"))
-            contentDescription = "Speak voice command"
+            contentDescription = "Start or resume continuous voice control"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#0D1E2E"))
                 setStroke((1.5f * density).toInt(), Color.parseColor("#22D3EE"))
             }
-            setOnClickListener {
-                stopRequested = false
-                cancelPendingRearm()
-                launchIsolatedVoiceCapture(0)
-            }
+            setOnClickListener { startOrResumeHandsFree() }
         }
         micButtonView = micBtn
 
         val closeBtn = ImageView(this).apply {
-            val s = (36 * density).toInt()
-            val p = (8 * density).toInt()
+            val s = (48 * density).toInt()
+            val p = (13 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(s, s)
             setPadding(p, p, p, p)
             setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
@@ -581,6 +729,7 @@ class FloatingOrbService : Service() {
             contentDescription = "Stop live cursor mode"
             setOnClickListener {
                 stopRequested = true
+                handsFreeActive = false
                 cancelPendingRearm()
                 stopSelf()
             }
@@ -607,7 +756,6 @@ class FloatingOrbService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.END
             x = (12 * density).toInt()
-            // Dock cleanly above middle so it never overlaps bottom input bar or nav dock
             y = (resources.displayMetrics.heightPixels * 0.14f).toInt().coerceAtLeast((96 * density).toInt())
         }
 
@@ -640,9 +788,7 @@ class FloatingOrbService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        stopRequested = false
-                        cancelPendingRearm()
-                        launchIsolatedVoiceCapture(0)
+                        startOrResumeHandsFree()
                     }
                     true
                 }
@@ -661,12 +807,16 @@ class FloatingOrbService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         stopRequested = true
+        handsFreeActive = false
         cancelPendingRearm()
+        mainHandler.removeCallbacks(hideTranscriptRunnable)
         serviceScope.cancel()
         runCatching { textToSpeech?.stop(); textToSpeech?.shutdown() }
         runCatching { cursorView?.let { windowManager?.removeView(it) } }
+        runCatching { transcriptCardView?.let { windowManager?.removeView(it) } }
         runCatching { hudView?.let { windowManager?.removeView(it) } }
         cursorView = null
+        transcriptCardView = null
         hudView = null
         GuardRuntimeState.setOrbServiceRunning(false)
     }
@@ -679,6 +829,8 @@ class FloatingOrbService : Service() {
         const val ACTION_CAPTURE_ENDED = "com.example.action.CAPTURE_ENDED"
         const val EXTRA_COMMAND_TEXT = "extra_command_text"
         const val EXTRA_WAS_SILENT = "extra_was_silent"
+        const val EXTRA_NEEDS_BACKOFF = "extra_needs_backoff"
+        const val EXTRA_STOP_ALL = "extra_stop_all"
 
         fun start(context: Context) {
             val intent = Intent(context, FloatingOrbService::class.java)

@@ -19,6 +19,12 @@ sealed interface CursorAgentEvent {
     ) : CursorAgentEvent
     data class MoveOnly(val x: Float, val y: Float, val label: String) : CursorAgentEvent
     data class HudStatus(val text: String, val isListening: Boolean = false, val isBlocked: Boolean = false) : CursorAgentEvent
+    data class LiveTranscript(
+        val userText: String,
+        val replyText: String = "",
+        val isListening: Boolean = false,
+        val isBlocked: Boolean = false,
+    ) : CursorAgentEvent
 }
 
 object CursorAgentBus {

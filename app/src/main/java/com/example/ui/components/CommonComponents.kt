@@ -326,12 +326,13 @@ fun VoiceOrbHero(
                 text = when {
                     guardPaused -> "Protected banking app open — mic paused"
                     isListening && partialText.isNotEmpty() -> "\"$partialText\""
-                    isListening -> "Listening… speak in Hindi, Hinglish or English"
-                    else -> "Tap mic or type a phone command"
+                    isListening -> "Sun raha hoon… Hindi, Hinglish ya English mein bolo"
+                    else -> "Ek baar mic tap karo — continuous baat sunega"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isListening) CyanBright else TextMuted,
-                maxLines = 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             )
         }
     }

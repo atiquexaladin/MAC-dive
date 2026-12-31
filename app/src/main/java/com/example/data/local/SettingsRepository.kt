@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.map
 private val Context.macDiveDataStore: DataStore<Preferences> by preferencesDataStore(name = "macdive_settings")
 
 enum class VoiceLanguage(val id: String, val label: String, val localeTag: String, val ttsTag: String) {
-    AUTO_HINGLISH("AUTO_HINGLISH", "Hinglish (Auto)", "en-IN", "hi-IN"),
+    AUTO_HINGLISH("AUTO_HINGLISH", "Hinglish (Auto)", "hi-IN", "hi-IN"),
     HINDI("HINDI", "हिन्दी (Hindi)", "hi-IN", "hi-IN"),
     ENGLISH_IN("ENGLISH_IN", "English (IN)", "en-IN", "en-IN"),
     ENGLISH_US("ENGLISH_US", "English (US)", "en-US", "en-US");

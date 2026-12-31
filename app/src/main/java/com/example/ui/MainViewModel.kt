@@ -11,6 +11,7 @@ import com.example.core.CommandParser
 import com.example.core.DeviceController
 import com.example.core.DeviceHardwareSnapshot
 import com.example.core.GuardRuntimeState
+import com.example.core.HindiSpeechFormatter
 import com.example.core.HinglishAssistantBrain
 import com.example.core.LocalLlmEngine
 import com.example.core.LocalLlmStatus
@@ -171,6 +172,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 GuardRuntimeState.bankingGuardEnabled = s.bankingGuardEnabled
                 GuardRuntimeState.pauseMicInProtected = s.pauseMicInProtected
                 GuardRuntimeState.hideOrbInProtected = s.hideOrbInProtected
+                voiceManager.setContinuousMode(s.continuousListeningEnabled)
             }
         }
         viewModelScope.launch {
@@ -218,7 +220,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiBanner.value = "Mic paused while protected app is active."
             return
         }
-        voiceManager.startListening(currentSettings.voiceLanguage)
+        voiceManager.startListening(currentSettings.voiceLanguage, keepContinuous = currentSettings.continuousListeningEnabled)
     }
 
     fun stopVoiceListening() {
@@ -441,7 +443,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else {
                     label = "TIP"
-                    "Ye samajh nahi aaya — try karo: \"YouTube khol de\", \"skip ad\", \"thoda neeche\", \"screen pe kya hai\", ya Models tab mein koi .gguf model Load karke unlimited offline Hinglish AI chalu karo."
+                    if (HindiSpeechFormatter.isHindiVoice(s.voiceLanguage)) {
+                        "समझ नहीं आया — दोबारा बोलें, जैसे \"YouTube pe songs search karo\" या \"virat kohli dhundho\"."
+                    } else {
+                        "Didn't catch that — try \"search biryani on YouTube\" or \"scroll down\"."
+                    }
                 }
             }
         }
@@ -606,11 +612,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testTtsVoice() {
         val s = settings.value
-        val sample = when (s.voiceLanguage) {
-            VoiceLanguage.HINDI -> "नमस्ते, मैं मैकडाइव हूँ। आपकी आवाज़ से फोन कंट्रोल करने के लिए तैयार हूँ।"
-            VoiceLanguage.AUTO_HINGLISH -> "MACdive ready hai. Boliye, kaunsa app kholna hai ya kaunsa task set karun?"
-            else -> "MACdive is ready for hands-free voice control."
-        }
+        val sample = HindiSpeechFormatter.testSampleText(s.voiceLanguage)
         voiceManager.speak(sample, s.voiceLanguage, s.speechRate, enabled = true)
     }
 

@@ -38,17 +38,22 @@ object HinglishAssistantBrain {
     fun splitChainedSteps(raw: String, engine: ParserEngine): List<String> {
         if (engine != ParserEngine.OPERATOR_AGENT) return listOf(raw.trim())
         val trimmed = raw.trim()
-        // Avoid splitting "type X and search" or "write X and send"
         val lower = trimmed.lowercase(Locale.ROOT)
-        if (lower.startsWith("type ") || lower.startsWith("likho ") || lower.startsWith("write ")) {
+        if (lower.startsWith("type ") || lower.startsWith("likho ") || lower.startsWith("write ") ||
+            lower.startsWith("search ") || lower.startsWith("play ") || lower.startsWith("google ")
+        ) {
             return listOf(trimmed)
         }
         val parts = trimmed.split(
-            Regex("""\s+(?:aur\s+phir|aur\s+fir|and\s+then|uske\s+baad|aur|and|then|phir|fir)\s+""", RegexOption.IGNORE_CASE)
+            Regex("""\s+(?:aur\s+phir|aur\s+fir|and\s+then|uske\s+baad|aur|and|then|phir|fir|और)\s+""", RegexOption.IGNORE_CASE)
         )
             .map { it.trim() }
             .filter { it.length >= 2 }
-        return if (parts.size in 2..3) parts else listOf(trimmed)
+        if (parts.size !in 2..3) return listOf(trimmed)
+        // Only treat as chained commands if EVERY trailing part clearly contains an action verb
+        val actionHint = Regex("""(?i)\b(open|kholo|khol|खोल|ओपन|search|सर्च|खोज|ढूंढ|play|bajao|chalao|चलाओ|click|tap|dabao|दबाओ|scroll|स्क्रॉल|neeche|upar|नीचे|ऊपर|type|likho|लिखो|back|home|like|subscribe|skip|alarm|timer|torch|silent|volume)\b""")
+        val allHaveAction = parts.drop(1).all { actionHint.containsMatchIn(it) }
+        return if (allHaveAction) parts else listOf(trimmed)
     }
 
     /**
@@ -61,7 +66,12 @@ object HinglishAssistantBrain {
         val lite = engine == ParserEngine.LOCAL_FAST
 
         // Stop speaking / quiet
-        if (lower in listOf("chup", "chup raho", "chup ho ja", "stop talking", "stop listening", "ruk jao", "bas", "bas kar", "shant", "be quiet", "sunna band")) {
+        if (lower in listOf(
+                "chup", "chup raho", "chup ho ja", "stop talking", "stop listening",
+                "ruk jao", "bas", "bas kar", "shant", "be quiet", "sunna band",
+                "mic band", "माइक बंद", "चुप रहो", "रुक जाओ", "सुनना बंद",
+            )
+        ) {
             return if (lite) "Stopped." else "Theek hai, ruk gaya hoon."
         }
 
@@ -76,12 +86,12 @@ object HinglishAssistantBrain {
         }
 
         // Greetings
-        if (Regex("""^(hi+|hello+|hey+|hlo|namaste|namaskar|salam|salaam|assalam|good morning|good afternoon|good evening|good night)(\s+.*)?$""").matches(lower)) {
+        if (Regex("""^(hi+|hello+|hey+|hlo|namaste|namaskar|salam|salaam|assalam|good morning|good afternoon|good evening|good night|नमस्ते|हैलो|हेलो|सलाम)(\s+.*)?$""").matches(lower)) {
             return when {
-                lower.contains("good morning") -> if (lite) "Good morning!" else "Good morning! Aaj kya kaam karun — koi app kholun ya Live Cursor start karun?"
+                lower.contains("good morning") -> if (lite) "Good morning!" else "Good morning! Aaj kya kaam karun — koi app kholun ya kuch search karun?"
                 lower.contains("good night") -> if (lite) "Good night!" else "Good night! Chahiye toh subah ka alarm ya night silent mode laga doon?"
-                lower.contains("hello") || lower.contains("hi") || lower.contains("hey") || lower.contains("hlo") ->
-                    if (lite) "Ready. Say a command." else "Haan bhai, hello! Main MACdive hoon — boliye kya kholna hai, scroll karna hai, ya koi button dabana hai?"
+                lower.contains("hello") || lower.contains("hi") || lower.contains("hey") || lower.contains("hlo") || lower.contains("हैलो") || lower.contains("हेलो") ->
+                    if (lite) "Ready. Say a command." else "Haan bhai, hello! Main MACdive hoon — boliye kya kholna hai, search karna hai, ya scroll karna hai?"
                 else -> if (lite) "Hello! Ready." else "Namaste! Boliye, phone mein kya control karun?"
             }
         }
@@ -89,16 +99,16 @@ object HinglishAssistantBrain {
         // Everyday Hinglish casual check-ins
         if (lower.contains("kaise ho") || lower.contains("kya haal") || lower.contains("how are you") ||
             lower.contains("kaisi ho") || lower.contains("kya scene") || lower.contains("kya chal raha") ||
-            lower.contains("kya kar raha") || lower.contains("kya kar rahe")
+            lower.contains("kya kar raha") || lower.contains("kya kar rahe") || lower.contains("कैसे हो") || lower.contains("क्या हाल")
         ) {
-            return if (lite) "Ready!" else "Sab badhiya chal raha hai bhai! Main zero-lag ready hoon — battery $batteryPercent% hai. Bolo kya kaam karun?"
+            return if (lite) "Ready!" else "Sab badhiya chal raha hai bhai! Battery $batteryPercent% hai. Bolo kya kaam karun?"
         }
 
-        if (lower.contains("sun na") || lower == "suno" || lower == "arey" || lower == "yaar" || lower.contains("ek kaam kar")) {
+        if (lower.contains("sun na") || lower == "suno" || lower == "सुनो" || lower == "arey" || lower == "yaar" || lower.contains("ek kaam kar")) {
             return if (lite) "Yes?" else "Haan bolo bhai, sun raha hoon! Kya karna hai?"
         }
 
-        if (lower in listOf("acha", "accha", "thik hai", "theek hai", "sahi hai", "ok", "okay", "samajh gaya", "han", "haan")) {
+        if (lower in listOf("acha", "accha", "thik hai", "theek hai", "sahi hai", "ok", "okay", "samajh gaya", "han", "haan", "हाँ", "हां", "ठीक है", "अच्छा")) {
             return if (lite) "Got it." else "Sahi hai! Koi aur kaam ho toh seedha bolo."
         }
 
