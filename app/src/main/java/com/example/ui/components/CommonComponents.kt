@@ -209,11 +209,11 @@ fun VoiceOrbHero(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 18.dp, horizontal = 16.dp),
+                .padding(vertical = 14.dp, horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
-                modifier = Modifier.size(132.dp),
+                modifier = Modifier.size(116.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 // Rotating dashed orbital sonar ring
@@ -244,9 +244,9 @@ fun VoiceOrbHero(
                 // Ambient glowing aura
                 Box(
                     modifier = Modifier
-                        .size(92.dp)
+                        .size(82.dp)
                         .scale(pulse)
-                        .blur(26.dp)
+                        .blur(24.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
@@ -279,7 +279,7 @@ fun VoiceOrbHero(
                     modifier = Modifier
                         .testTag("mic_orb_button")
                         .scale(orbScale)
-                        .size(82.dp)
+                        .size(74.dp)
                         .clip(CircleShape)
                         .background(coreBg)
                         .border(1.5.dp, coreBorder, CircleShape)
@@ -290,7 +290,7 @@ fun VoiceOrbHero(
                         imageVector = Icons.Rounded.Mic,
                         contentDescription = if (isListening) "Stop listening" else "Start voice command",
                         tint = iconTint,
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(30.dp),
                     )
                 }
             }
@@ -354,8 +354,7 @@ fun MacDiveFloatingNavBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),

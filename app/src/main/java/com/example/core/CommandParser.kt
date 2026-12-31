@@ -27,6 +27,12 @@ sealed interface ParsedCommand {
     data class SearchWeb(val query: String) : ParsedCommand
     data class Navigate(val destination: String) : ParsedCommand
     data class OpenApp(val appName: String) : ParsedCommand
+    data class ClickScreen(val target: String) : ParsedCommand
+    data class TypeOnScreen(val text: String, val submit: Boolean = false) : ParsedCommand
+    data class ScrollScreen(val direction: String) : ParsedCommand
+    data object ReadScreen : ParsedCommand
+    data object CursorDemo : ParsedCommand
+    data object OpenSystemAssistant : ParsedCommand
     data class AccessibilityGlobal(val action: String) : ParsedCommand
     data class ToggleOrb(val enable: Boolean) : ParsedCommand
     data class Help(val message: String) : ParsedCommand
@@ -54,12 +60,75 @@ object CommandParser {
         // 2. Help / What can you do
         if (lower == "help" || lower.contains("kya kar sakte") || lower.contains("commands")) {
             return ParsedCommand.Help(
-                "Try: \"torch on\", \"YouTube kholo\", \"5 minute timer\", \"subah 7 baje alarm\", \"har roz 8 baje YouTube\", \"battery\", \"wifi\", \"silent mode\", \"screenshot\", \"google search ...\", or \"call 9876543210\"."
+                "Try: \"click Search\", \"type funny cats\", \"scroll down\", \"next reel\", \"screen pe kya hai\", \"cursor test\", \"phone ai\", \"YouTube kholo\", or \"screenshot\"."
             )
         }
 
-        // 3. Floating Voice Orb
-        if (lower.contains("orb") || lower.contains("floating button") || lower.contains("bubble")) {
+        // 2a. Hand off to phone's built-in AI Assistant (Gemini / Google Assistant / System Voice)
+        if (lower.contains("phone ai") || lower.contains("system ai") || lower.contains("ask ai") ||
+            lower.contains("ask gemini") || lower.contains("open gemini") || lower.contains("system assistant")
+        ) {
+            return ParsedCommand.OpenSystemAssistant
+        }
+
+        // 2b. Live Cursor Demo / Test
+        if (lower.contains("cursor test") || lower.contains("pointer dikhao") || lower.contains("test cursor") || lower.contains("cursor dikhao")) {
+            return ParsedCommand.CursorDemo
+        }
+
+        // 2c. Screen reading ("screen pe kya hai", "read screen", "buttons batao")
+        if (lower.contains("screen pe kya") || lower.contains("what is on screen") || lower.contains("what's on screen") ||
+            lower.contains("read screen") || lower.contains("buttons batao") || lower.contains("kya dikh raha")
+        ) {
+            return ParsedCommand.ReadScreen
+        }
+
+        // 2d. Scroll & Swipe ("scroll down", "neeche jao", "upar scroll karo", "next reel", "swipe left")
+        when {
+            lower.contains("next reel") || lower.contains("next video") || lower.contains("agla video") || lower.contains("agla reel") ->
+                return ParsedCommand.ScrollScreen("NEXT_REEL")
+            lower.contains("previous reel") || lower.contains("previous video") || lower.contains("pichla video") || lower.contains("pichla reel") ->
+                return ParsedCommand.ScrollScreen("PREV_REEL")
+            lower.contains("scroll down") || lower.contains("neeche scroll") || lower.contains("niche scroll") ||
+                lower.contains("neeche jao") || lower.contains("niche jao") || lower == "down" || lower.contains("नीचे स्क्रॉल") ->
+                return ParsedCommand.ScrollScreen("DOWN")
+            lower.contains("scroll up") || lower.contains("upar scroll") || lower.contains("upar jao") ||
+                lower == "up" || lower.contains("ऊपर स्क्रॉल") ->
+                return ParsedCommand.ScrollScreen("UP")
+            lower.contains("swipe left") || lower.contains("left swipe") || lower.contains("baaye swipe") ->
+                return ParsedCommand.ScrollScreen("LEFT")
+            lower.contains("swipe right") || lower.contains("right swipe") || lower.contains("daaye swipe") ->
+                return ParsedCommand.ScrollScreen("RIGHT")
+        }
+
+        // 2e. Type / Write on active screen text field ("type hello", "likho funny cats", "enter ...")
+        val typePrefixes = listOf("type ", "likho ", "write ", "enter ")
+        for (prefix in typePrefixes) {
+            if (lower.startsWith(prefix)) {
+                val payload = text.substring(prefix.length).trim()
+                val submit = lower.endsWith(" and search") || lower.endsWith(" and send") || lower.endsWith(" aur bhejo")
+                val cleaned = payload.replace(Regex("(?i)\\s+(and search|and send|aur bhejo)$"), "").trim()
+                if (cleaned.isNotEmpty()) return ParsedCommand.TypeOnScreen(cleaned, submit)
+            }
+        }
+        if (lower.contains("mein likho") || lower.contains("me likho")) {
+            val after = text.substringAfter("likho").trim()
+            if (after.isNotEmpty()) return ParsedCommand.TypeOnScreen(after, submit = true)
+        }
+
+        // 2f. Tap / Click any visible button or text ("click Subscribe", "tap Search", "Like dabao")
+        val clickStartRegex = Regex("(?i)^(?:click|tap|press|touch|select|hit)\\s+(?:on\\s+)?(?:the\\s+)?(.+?)(?:\\s+button)?$")
+        clickStartRegex.find(text)?.let { match ->
+            val target = match.groupValues[1].trim()
+            if (target.isNotEmpty()) return ParsedCommand.ClickScreen(target)
+        }
+        if (lower.contains("pe click") || lower.contains("par click") || lower.contains("pe tap") || lower.contains("dabao") || lower.contains("daba do")) {
+            val target = text.replace(Regex("(?i)\\b(pe|par|click|tap|karo|dabao|daba|do|button|ko|press)\\b"), "").trim()
+            if (target.isNotEmpty()) return ParsedCommand.ClickScreen(target)
+        }
+
+        // 3. Floating Voice Orb / Live Cursor Mode
+        if (lower.contains("cursor") || lower.contains("orb") || lower.contains("floating button") || lower.contains("bubble")) {
             val turnOff = lower.contains("off") || lower.contains("band") || lower.contains("hide") || lower.contains("stop")
             return ParsedCommand.ToggleOrb(!turnOff)
         }
@@ -83,7 +152,7 @@ object CommandParser {
         }
 
         // 7. Scheduled recurring task ("har roz 7 baje YouTube kholo", "daily 22:30 silent")
-        if (engine == ParserEngine.LOCAL_HINGLISH &&
+        if ((engine == ParserEngine.OPERATOR_AGENT || engine == ParserEngine.LOCAL_HINGLISH) &&
             (lower.contains("har roz") || lower.contains("daily") || lower.contains("every day") || lower.contains("rozana") || lower.contains("weekdays"))
         ) {
             val (hour, minute) = extractTime(lower) ?: (7 to 0)

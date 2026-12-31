@@ -132,6 +132,16 @@ fun ModelsScreen(
                             ok = hardware.speechAvailable,
                         )
                         DiagnosticRow(
+                            label = "On-Device Speech AI",
+                            value = if (hardware.onDeviceSpeechAvailable) "Active (Offline)" else "Cloud Fallback",
+                            ok = hardware.onDeviceSpeechAvailable,
+                        )
+                        DiagnosticRow(
+                            label = "Gemini Nano / AICore",
+                            value = if (hardware.aiCoreInstalled) "Installed" else "Not on device",
+                            ok = hardware.aiCoreInstalled,
+                        )
+                        DiagnosticRow(
                             label = "Text-to-Speech (TTS)",
                             value = if (ttsReady) "Ready" else "Initializing",
                             ok = ttsReady,
@@ -188,6 +198,10 @@ fun ModelsScreen(
                             StatusPillBadge(if (active) "ACTIVE" else "READY", if (active) EmeraldLight else CyanBright)
                         }
                         Text(engine.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatusPillBadge(engine.latencyLabel, CyanBright)
+                            StatusPillBadge(engine.recommendedRam, EmeraldLight)
+                        }
                         Surface(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onSelectEngine(engine) },
                             shape = RoundedCornerShape(14.dp),

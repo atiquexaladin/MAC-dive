@@ -24,28 +24,47 @@ enum class VoiceLanguage(val id: String, val label: String, val localeTag: Strin
     }
 }
 
-enum class ParserEngine(val id: String, val shortLabel: String, val fullName: String, val description: String) {
+enum class ParserEngine(
+    val id: String,
+    val shortLabel: String,
+    val fullName: String,
+    val description: String,
+    val latencyLabel: String,
+    val recommendedRam: String,
+) {
+    OPERATOR_AGENT(
+        id = "operator_agent",
+        shortLabel = "Operator",
+        fullName = "MACdive Operator (Agent Mode)",
+        description = "Multi-step voice agent + Hinglish conversation + live screen reader & cursor control",
+        latencyLabel = "<4 ms • Zero Lag",
+        recommendedRam = "All phones (0 MB)",
+    ),
     LOCAL_HINGLISH(
         id = "local_hinglish",
         shortLabel = "Hinglish Pro",
-        fullName = "MACdive Hinglish Pro Parser",
-        description = "On-device NLP rules + Hindi/Hinglish/English intents + fuzzy app matcher",
+        fullName = "MACdive Hinglish Pro",
+        description = "Balanced Hindi/Hinglish/English NLP rules, math, unit converter & fuzzy app matcher",
+        latencyLabel = "<2 ms • Ultra Light",
+        recommendedRam = "All phones (0 MB)",
     ),
     LOCAL_FAST(
         id = "local_fast",
-        shortLabel = "Fast Parser",
-        fullName = "MACdive Fast Local Parser",
-        description = "Ultra-lightweight keyword matcher (<2ms latency, minimal battery)",
+        shortLabel = "Lite",
+        fullName = "MACdive Lite Fast",
+        description = "Instant keyword execution & short spoken feedback for older 2–3 GB RAM phones",
+        latencyLabel = "<1 ms • Battery Saver",
+        recommendedRam = "2 GB+ RAM (0 MB)",
     );
 
     companion object {
-        fun fromId(id: String?): ParserEngine = entries.firstOrNull { it.id == id } ?: LOCAL_HINGLISH
+        fun fromId(id: String?): ParserEngine = entries.firstOrNull { it.id == id } ?: OPERATOR_AGENT
     }
 }
 
 data class MacDiveSettings(
     val voiceLanguage: VoiceLanguage = VoiceLanguage.AUTO_HINGLISH,
-    val activeEngine: ParserEngine = ParserEngine.LOCAL_HINGLISH,
+    val activeEngine: ParserEngine = ParserEngine.OPERATOR_AGENT,
     val ttsEnabled: Boolean = true,
     val speechRate: Float = 1.0f,
     val bankingGuardEnabled: Boolean = true,

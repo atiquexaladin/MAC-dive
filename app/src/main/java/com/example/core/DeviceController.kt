@@ -39,6 +39,8 @@ data class DeviceHardwareSnapshot(
     val totalRamGb: Float = 0f,
     val availableRamGb: Float = 0f,
     val speechAvailable: Boolean = false,
+    val onDeviceSpeechAvailable: Boolean = false,
+    val aiCoreInstalled: Boolean = false,
     val canDrawOverlays: Boolean = false,
     val hasDndPolicyAccess: Boolean = false,
     val installedAppCount: Int = 0,
@@ -127,6 +129,17 @@ class DeviceController(private val context: Context) {
         } catch (_: Exception) {
             0
         }
+        val onDeviceSpeech = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+        val hasAiCore = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo("com.google.android.aicore", PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo("com.google.android.aicore", 0)
+            }
+            true
+        }.getOrDefault(false)
         _snapshot.value = _snapshot.value.copy(
             hasTorch = torchCameraId != null,
             batteryPercent = battery.first,
@@ -136,11 +149,21 @@ class DeviceController(private val context: Context) {
             ringerModeLabel = ringer,
             totalRamGb = totalGb,
             availableRamGb = availGb,
-            speechAvailable = SpeechRecognizer.isRecognitionAvailable(context),
+            speechAvailable = SpeechRecognizer.isRecognitionAvailable(context) || onDeviceSpeech,
+            onDeviceSpeechAvailable = onDeviceSpeech,
+            aiCoreInstalled = hasAiCore,
             canDrawOverlays = Settings.canDrawOverlays(context),
             hasDndPolicyAccess = notificationManager?.isNotificationPolicyAccessGranted == true,
             installedAppCount = appsCount,
         )
+    }
+
+    fun launchSystemAssistant(): String {
+        val voiceIntent = Intent(Intent.ACTION_VOICE_COMMAND)
+        if (openIntentSafe(voiceIntent)) return "Phone ke built-in AI assistant ko open kar diya."
+        val assistIntent = Intent(Intent.ACTION_ASSIST)
+        if (openIntentSafe(assistIntent)) return "System assistant open kar diya."
+        return "Is phone par default voice assistant available nahi mila."
     }
 
     private fun findTorchCameraId(): String? {
@@ -522,6 +545,55 @@ class DeviceController(private val context: Context) {
             openIntentSafe(Intent(Settings.ACTION_SETTINGS))
             "Opening Android Settings."
         }
+    }
+
+    fun clickScreenText(target: String): String {
+        val service = MacDiveAccessibilityService.instance
+        if (service == null) {
+            openSettingsScreen("ACCESSIBILITY")
+            return "Enable MACdive Voice Control in Accessibility settings to tap \"$target\" on any app."
+        }
+        return service.clickByQuery(target)
+    }
+
+    fun typeOnScreen(text: String, submit: Boolean): String {
+        val service = MacDiveAccessibilityService.instance
+        if (service == null) {
+            openSettingsScreen("ACCESSIBILITY")
+            return "Enable MACdive Voice Control in Accessibility settings to type on any app."
+        }
+        return service.typeText(text, submit)
+    }
+
+    fun scrollScreen(direction: String): String {
+        val service = MacDiveAccessibilityService.instance
+        if (service == null) {
+            openSettingsScreen("ACCESSIBILITY")
+            return "Enable MACdive Voice Control in Accessibility settings to scroll any app."
+        }
+        return service.scrollOrSwipe(direction)
+    }
+
+    fun readScreen(): String {
+        val service = MacDiveAccessibilityService.instance
+        if (service == null) {
+            openSettingsScreen("ACCESSIBILITY")
+            return "Enable MACdive Voice Control in Accessibility settings to read screen buttons."
+        }
+        return service.readVisibleScreen()
+    }
+
+    fun runCursorDemo(): String {
+        val service = MacDiveAccessibilityService.instance
+        if (service != null) return service.runCursorDemo()
+        if (!Settings.canDrawOverlays(context)) {
+            openSettingsScreen("OVERLAY")
+            return "Grant 'Display over other apps' permission to show the live glowing cursor."
+        }
+        com.example.service.FloatingOrbService.start(context)
+        val dm = context.resources.displayMetrics
+        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(dm.widthPixels * 0.5f, dm.heightPixels * 0.45f, "Cursor live"))
+        return "Live cursor started on screen."
     }
 
     fun performAccessibilityAction(actionName: String): String {

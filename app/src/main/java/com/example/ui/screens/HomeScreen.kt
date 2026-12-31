@@ -49,6 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,13 +92,12 @@ import com.example.ui.theme.TextSecondary
 import com.example.voice.VoiceUiState
 
 private val quickPromptChips = listOf(
+    "Screen pe kya hai",
+    "Scroll down",
+    "Click Search",
     "YouTube kholo",
-    "Torch on",
-    "5 min timer",
-    "Battery",
-    "Wi-Fi",
-    "Silent mode",
-    "Screenshot",
+    "Phone AI",
+    "Hello",
     "Help",
 )
 
@@ -107,6 +110,7 @@ fun HomeScreen(
     logs: List<CommandLogEntity>,
     commandInput: String,
     orbRunning: Boolean,
+    accessibilityEnabled: Boolean,
     activeProtectedPackage: String?,
     pendingConfirmation: PendingConfirmation?,
     bannerMessage: String?,
@@ -118,6 +122,8 @@ fun HomeScreen(
     onOpenWifi: () -> Unit,
     onCheckBattery: () -> Unit,
     onToggleOrb: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenTasks: () -> Unit,
     onClearLogs: () -> Unit,
@@ -129,11 +135,13 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     val nextTask = tasks.firstOrNull { it.enabled }
     val guardPaused = activeProtectedPackage != null && settings.bankingGuardEnabled && settings.pauseMicInProtected
+    var previousLogCount by remember { mutableIntStateOf(logs.size) }
 
     LaunchedEffect(logs.size) {
-        if (logs.isNotEmpty()) {
-            listState.animateScrollToItem(logs.size - 1)
+        if (logs.size > previousLogCount && previousLogCount > 0) {
+            listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
         }
+        previousLogCount = logs.size
     }
 
     if (pendingConfirmation != null) {
@@ -252,6 +260,98 @@ fun HomeScreen(
                     )
                 }
 
+                item(key = "cursor_agent_card") {
+                    MacDiveSurfaceCard(
+                        borderColor = if (orbRunning) CyanPrimary.copy(alpha = 0.65f) else BorderSubtle,
+                        containerColor = if (orbRunning) CyanContainer else SurfaceCard,
+                        modifier = Modifier.fillMaxWidth().testTag("live_cursor_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (orbRunning) "Live Cursor Active" else "Live Voice Cursor",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (orbRunning) CyanBright else TextPrimary,
+                                    )
+                                    Text(
+                                        text = "Control any app by voice: tap buttons, type, scroll & speak back.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Button(
+                                    onClick = onToggleOrb,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (orbRunning) RoseAlert else CyanPrimary,
+                                        contentColor = if (orbRunning) Color.White else ObsidianBg,
+                                    ),
+                                    modifier = Modifier.testTag("start_cursor_button"),
+                                ) {
+                                    Text(
+                                        text = if (orbRunning) "Stop" else "Start",
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (hardware.canDrawOverlays) EmeraldGuard.copy(alpha = 0.14f) else AmberTorch.copy(alpha = 0.12f))
+                                        .border(
+                                            1.dp,
+                                            if (hardware.canDrawOverlays) EmeraldGuard.copy(alpha = 0.4f) else AmberTorch.copy(alpha = 0.4f),
+                                            RoundedCornerShape(12.dp),
+                                        )
+                                        .clickable(onClick = onOpenOverlaySettings)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (hardware.canDrawOverlays) "Overlay: ON" else "Enable Overlay",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (hardware.canDrawOverlays) EmeraldLight else AmberTorch,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (accessibilityEnabled) EmeraldGuard.copy(alpha = 0.14f) else AmberTorch.copy(alpha = 0.12f))
+                                        .border(
+                                            1.dp,
+                                            if (accessibilityEnabled) EmeraldGuard.copy(alpha = 0.4f) else AmberTorch.copy(alpha = 0.4f),
+                                            RoundedCornerShape(12.dp),
+                                        )
+                                        .clickable(onClick = onOpenAccessibilitySettings)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (accessibilityEnabled) "Control: ON" else "Enable Control",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (accessibilityEnabled) EmeraldLight else AmberTorch,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 val notice = bannerMessage ?: voiceState.lastError
                 if (!notice.isNullOrBlank()) {
                     item(key = "notice") {
@@ -272,50 +372,6 @@ fun HomeScreen(
                                 Text(notice, style = MaterialTheme.typography.bodySmall, color = RoseLight, modifier = Modifier.weight(1f))
                             }
                         }
-                    }
-                }
-
-                item(key = "quick_tiles") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        QuickHardwareTile(
-                            icon = if (hardware.torchOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-                            label = "Torch",
-                            active = hardware.torchOn,
-                            activeColor = AmberTorch,
-                            onClick = onToggleTorch,
-                            testTag = "tile_torch",
-                            modifier = Modifier.weight(1f),
-                        )
-                        QuickHardwareTile(
-                            icon = if (hardware.wifiConnected) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
-                            label = if (hardware.wifiConnected) "Wi-Fi" else "Network",
-                            active = hardware.wifiConnected,
-                            activeColor = CyanPrimary,
-                            onClick = onOpenWifi,
-                            testTag = "tile_wifi",
-                            modifier = Modifier.weight(1f),
-                        )
-                        QuickHardwareTile(
-                            icon = if (hardware.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
-                            label = "${hardware.batteryPercent}%",
-                            active = hardware.isCharging,
-                            activeColor = EmeraldLight,
-                            onClick = onCheckBattery,
-                            testTag = "tile_battery",
-                            modifier = Modifier.weight(1f),
-                        )
-                        QuickHardwareTile(
-                            icon = Icons.Rounded.RadioButtonChecked,
-                            label = "Orb",
-                            active = orbRunning,
-                            activeColor = CyanPrimary,
-                            onClick = onToggleOrb,
-                            testTag = "tile_orb",
-                            modifier = Modifier.weight(1f),
-                        )
                     }
                 }
 
@@ -401,15 +457,15 @@ fun HomeScreen(
                 }
             }
 
-            // Bottom Pill Input Bar positioned cleanly above floating nav
+            // Bottom Pill Input Bar sitting cleanly above the non-overlapping floating nav dock
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = bottomPadding.calculateBottomPadding() + 4.dp, top = 6.dp)
+                    .padding(bottom = 4.dp, top = 6.dp)
                     .clip(CircleShape)
                     .background(SurfaceElevated)
                     .border(1.dp, BorderStrong, CircleShape)
-                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {

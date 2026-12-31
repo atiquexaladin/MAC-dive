@@ -15,10 +15,12 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -198,7 +200,7 @@ private fun MacDiveApp(viewModel: MainViewModel) {
             .statusBarsPadding(),
     ) {
         val useRail = maxWidth >= 600.dp
-        val contentBottomPadding = if (useRail) PaddingValues(bottom = 16.dp) else PaddingValues(bottom = 92.dp)
+        val contentBottomPadding = PaddingValues(bottom = 12.dp)
 
         if (useRail) {
             Row(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
@@ -231,32 +233,38 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                 }
             }
         } else {
-            Box(modifier = Modifier.fillMaxSize()) {
-                ScreenRouter(
-                    currentTab = currentTab,
-                    viewModel = viewModel,
-                    settings = settings,
-                    hardware = hardware,
-                    voiceState = voiceState,
-                    tasks = tasks,
-                    logs = logs,
-                    protectedApps = protectedApps,
-                    commandInput = commandInput,
-                    privacySearch = privacySearch,
-                    orbRunning = orbRunning,
-                    activeProtected = activeProtected,
-                    pendingConfirmation = pendingConfirmation,
-                    uiBanner = uiBanner,
-                    micPermissionGranted = micPermissionGranted,
-                    accessibilityEnabled = accessibilityEnabled,
-                    onMicTap = onMicTap,
-                    onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                    contentBottomPadding = contentBottomPadding,
-                )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .imePadding(),
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    ScreenRouter(
+                        currentTab = currentTab,
+                        viewModel = viewModel,
+                        settings = settings,
+                        hardware = hardware,
+                        voiceState = voiceState,
+                        tasks = tasks,
+                        logs = logs,
+                        protectedApps = protectedApps,
+                        commandInput = commandInput,
+                        privacySearch = privacySearch,
+                        orbRunning = orbRunning,
+                        activeProtected = activeProtected,
+                        pendingConfirmation = pendingConfirmation,
+                        uiBanner = uiBanner,
+                        micPermissionGranted = micPermissionGranted,
+                        accessibilityEnabled = accessibilityEnabled,
+                        onMicTap = onMicTap,
+                        onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        contentBottomPadding = contentBottomPadding,
+                    )
+                }
                 MacDiveFloatingNavBar(
                     currentTab = currentTab,
                     onSelect = viewModel::selectTab,
-                    modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
         }
@@ -294,6 +302,7 @@ private fun ScreenRouter(
             logs = logs,
             commandInput = commandInput,
             orbRunning = orbRunning,
+            accessibilityEnabled = accessibilityEnabled,
             activeProtectedPackage = activeProtected,
             pendingConfirmation = pendingConfirmation,
             bannerMessage = uiBanner,
@@ -305,6 +314,8 @@ private fun ScreenRouter(
             onOpenWifi = viewModel::openWifiQuick,
             onCheckBattery = viewModel::announceBatteryQuick,
             onToggleOrb = viewModel::toggleOrbQuick,
+            onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },
+            onOpenOverlaySettings = { viewModel.deviceController.openSettingsScreen("OVERLAY") },
             onOpenModels = { viewModel.selectTab(MacDiveTab.MODELS) },
             onOpenTasks = { viewModel.selectTab(MacDiveTab.TASKS) },
             onClearLogs = viewModel::clearHistory,

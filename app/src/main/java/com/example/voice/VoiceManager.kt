@@ -16,6 +16,7 @@ import java.util.Locale
 data class VoiceUiState(
     val isListening: Boolean = false,
     val isAvailable: Boolean = false,
+    val onDeviceSpeechAvailable: Boolean = false,
     val ttsReady: Boolean = false,
     val rmsNormalized: Float = 0f,
     val partialText: String = "",
@@ -29,8 +30,15 @@ class VoiceManager(
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
 
+    private val onDeviceAvailable: Boolean =
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+
     private val _state = MutableStateFlow(
-        VoiceUiState(isAvailable = SpeechRecognizer.isRecognitionAvailable(context))
+        VoiceUiState(
+            isAvailable = SpeechRecognizer.isRecognitionAvailable(context) || onDeviceAvailable,
+            onDeviceSpeechAvailable = onDeviceAvailable,
+        )
     )
     val state: StateFlow<VoiceUiState> = _state.asStateFlow()
 
@@ -53,7 +61,7 @@ class VoiceManager(
     }
 
     fun startListening(language: VoiceLanguage) {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+        if (!SpeechRecognizer.isRecognitionAvailable(context) && !onDeviceAvailable) {
             _state.value = _state.value.copy(
                 isAvailable = false,
                 isListening = false,
@@ -65,7 +73,12 @@ class VoiceManager(
         stopListening()
 
         try {
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+            val recognizer = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && onDeviceAvailable) {
+                runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context.applicationContext) }
+                    .getOrElse { SpeechRecognizer.createSpeechRecognizer(context.applicationContext) }
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+            }
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     _state.value = _state.value.copy(
@@ -169,6 +182,12 @@ class VoiceManager(
             textToSpeech?.language = Locale.forLanguageTag(language.ttsTag)
             textToSpeech?.setSpeechRate(rate.coerceIn(0.7f, 1.6f))
             textToSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "macdive_reply")
+        } catch (_: Exception) { }
+    }
+
+    fun stopSpeaking() {
+        try {
+            textToSpeech?.stop()
         } catch (_: Exception) { }
     }
 

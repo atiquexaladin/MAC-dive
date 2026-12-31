@@ -9,8 +9,10 @@ import com.example.core.CommandParser
 import com.example.core.DeviceController
 import com.example.core.DeviceHardwareSnapshot
 import com.example.core.GuardRuntimeState
+import com.example.core.HinglishAssistantBrain
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
+import kotlinx.coroutines.delay
 import com.example.data.MacDiveRepository
 import com.example.data.local.CommandLogEntity
 import com.example.data.local.MacDiveDatabase
@@ -183,12 +185,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             repository.addLog(displayUserText, isUser = true)
-            val parsed = CommandParser.parse(
-                raw = trimmed,
-                engine = currentSettings.activeEngine,
-                bankingGuardEnabled = currentSettings.bankingGuardEnabled,
-            )
-            handleParsedCommand(parsed, currentSettings)
+            val steps = HinglishAssistantBrain.splitChainedSteps(trimmed, currentSettings.activeEngine)
+            steps.forEachIndexed { idx, step ->
+                val parsed = CommandParser.parse(
+                    raw = step,
+                    engine = currentSettings.activeEngine,
+                    bankingGuardEnabled = currentSettings.bankingGuardEnabled,
+                )
+                handleParsedCommand(parsed, currentSettings)
+                if (idx < steps.lastIndex) {
+                    delay(if (parsed is ParsedCommand.OpenApp) 1300L else 750L)
+                }
+            }
         }
     }
 
@@ -211,13 +219,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 label = "SYSTEM"
                 deviceController.refreshSnapshot()
                 val snap = deviceController.snapshot.value
-                val charging = if (snap.isCharging) " (Charging)" else ""
-                "Battery is at ${snap.batteryPercent}%$charging."
+                val charging = if (snap.isCharging) " aur charge ho rahi hai" else ""
+                if (s.activeEngine == ParserEngine.LOCAL_FAST) {
+                    "Battery ${snap.batteryPercent}%${if (snap.isCharging) " (Charging)" else ""}."
+                } else {
+                    "Battery abhi ${snap.batteryPercent}% hai$charging."
+                }
             }
             is ParsedCommand.TimeAndDate -> {
                 label = "CLOCK"
                 val fmt = SimpleDateFormat("hh:mm a, EEEE, dd MMM", Locale.getDefault())
-                "It's ${fmt.format(Date())}."
+                if (s.activeEngine == ParserEngine.LOCAL_FAST) fmt.format(Date()) else "Abhi ${fmt.format(Date())} ho rahe hain."
             }
             is ParsedCommand.OpenSettings -> {
                 label = "SETTINGS"
@@ -288,14 +300,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             is ParsedCommand.OpenApp -> {
                 label = "APP"
+                HinglishAssistantBrain.lastOpenedApp = parsed.appName
                 deviceController.launchAppByName(parsed.appName)
+            }
+            is ParsedCommand.ClickScreen -> {
+                label = "TAP"
+                deviceController.clickScreenText(parsed.target)
+            }
+            is ParsedCommand.TypeOnScreen -> {
+                label = "TYPE"
+                deviceController.typeOnScreen(parsed.text, parsed.submit)
+            }
+            is ParsedCommand.ScrollScreen -> {
+                label = "GESTURE"
+                deviceController.scrollScreen(parsed.direction)
+            }
+            is ParsedCommand.ReadScreen -> {
+                label = "SCREEN"
+                deviceController.readScreen()
+            }
+            is ParsedCommand.CursorDemo -> {
+                label = "CURSOR"
+                deviceController.runCursorDemo()
+            }
+            is ParsedCommand.OpenSystemAssistant -> {
+                label = "PHONE AI"
+                deviceController.launchSystemAssistant()
             }
             is ParsedCommand.AccessibilityGlobal -> {
                 label = "CONTROL"
                 deviceController.performAccessibilityAction(parsed.action)
             }
             is ParsedCommand.ToggleOrb -> {
-                label = "ORB"
+                label = "CURSOR"
                 setOrbEnabled(parsed.enable)
             }
             is ParsedCommand.Help -> {
@@ -303,8 +340,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 parsed.message
             }
             is ParsedCommand.Unknown -> {
-                label = s.activeEngine.shortLabel.uppercase(Locale.ROOT)
-                "Try \"YouTube kholo\", \"torch on\", \"5 minute timer\", \"battery\", \"wifi\", \"silent mode\", or \"help\"."
+                val lower = parsed.raw.trim().lowercase(Locale.ROOT)
+                if (lower in listOf("chup", "chup raho", "stop talking", "ruk jao", "bas", "shant", "be quiet")) {
+                    voiceManager.stopSpeaking()
+                }
+                val conv = HinglishAssistantBrain.respondConversational(
+                    raw = parsed.raw,
+                    engine = s.activeEngine,
+                    batteryPercent = deviceController.snapshot.value.batteryPercent,
+                )
+                label = if (conv != null) s.activeEngine.shortLabel.uppercase(Locale.ROOT) else "TIP"
+                conv ?: "Ye samajh nahi aaya — try karo: \"YouTube kholo aur funny cats search karo\", \"click Search\", \"scroll down\", \"25 + 48\", ya \"screen pe kya hai\"."
             }
         }
 
@@ -359,14 +405,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun setOrbEnabled(enable: Boolean): String {
         return if (!enable) {
             FloatingOrbService.stop(appContext)
-            "Floating voice orb hidden."
+            "Live voice cursor stopped."
         } else {
             if (!Settings.canDrawOverlays(appContext)) {
                 deviceController.openSettingsScreen("OVERLAY")
-                "Grant 'Display over other apps' permission to enable the floating voice orb."
+                "Grant 'Display over other apps' permission to launch the live voice cursor."
             } else {
                 FloatingOrbService.start(appContext)
-                "Floating voice orb enabled. Drag it anywhere on screen."
+                if (!deviceController.isAccessibilityServiceEnabled()) {
+                    "Live cursor started! Enable MACdive Control in Accessibility to tap, type & scroll inside any app."
+                } else {
+                    "Live cursor active! Tap the floating mic over any app and say click, type, or scroll."
+                }
             }
         }
     }

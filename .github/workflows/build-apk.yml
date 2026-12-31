@@ -81,6 +81,14 @@ jobs:
           path: MACdive.apk
           retention-days: 90
 
+      - name: Remove old release APK assets if present
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete-asset latest MACdive-debug.apk --yes || true
+          gh release delete-asset latest MACdive.apk --yes || true
+
       - name: Publish APK to GitHub Releases
         continue-on-error: true
         uses: softprops/action-gh-release@v2
@@ -88,5 +96,5 @@ jobs:
           tag_name: latest
           name: MACdive Latest APK
           make_latest: 'true'
-          body: Download `MACdive.apk` directly on your Android phone and install it.
+          body: Download `MACdive.apk` (Live Voice Cursor + fixed bottom nav layout) directly on your Android phone and install it.
           files: MACdive.apk
