@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +68,8 @@ fun SettingsScreen(
     accessibilityEnabled: Boolean,
     onSelectLanguage: (VoiceLanguage) -> Unit,
     onToggleTts: (Boolean) -> Unit,
+    onToggleCursorBubble: (Boolean) -> Unit,
+    onToggleContinuousListening: (Boolean) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onTestVoice: () -> Unit,
     onRequestMicPermission: () -> Unit,
@@ -176,6 +179,61 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth().testTag("test_tts_button"),
                         ) {
                             Text("Test Spoken Voice", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            item(key = "cursor_handsfree") {
+                MacDiveSurfaceCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Mouse, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                            Text("Live Cursor & Hands-Free", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Text bubble beside cursor", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                                Text(
+                                    "Show action & spoken text pill next to the live pointer.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                )
+                            }
+                            MacDiveToggle(
+                                checked = settings.cursorBubbleEnabled,
+                                onCheckedChange = onToggleCursorBubble,
+                                testTag = "toggle_cursor_bubble",
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Continuous auto-listening", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                                Text(
+                                    "Keep mic ready after each reply so you don't tap again.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                )
+                            }
+                            MacDiveToggle(
+                                checked = settings.continuousListeningEnabled,
+                                onCheckedChange = onToggleContinuousListening,
+                                testTag = "toggle_continuous_listening",
+                            )
                         }
                     }
                 }

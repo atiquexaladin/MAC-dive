@@ -72,6 +72,8 @@ data class MacDiveSettings(
     val pauseMicInProtected: Boolean = true,
     val hideOrbInProtected: Boolean = true,
     val confirmRiskyActions: Boolean = true,
+    val cursorBubbleEnabled: Boolean = true,
+    val continuousListeningEnabled: Boolean = true,
 )
 
 class SettingsRepository(private val context: Context) {
@@ -85,6 +87,8 @@ class SettingsRepository(private val context: Context) {
         val PAUSE_MIC_PROTECTED = booleanPreferencesKey("pause_mic_protected")
         val HIDE_ORB_PROTECTED = booleanPreferencesKey("hide_orb_protected")
         val CONFIRM_RISKY = booleanPreferencesKey("confirm_risky_actions")
+        val CURSOR_BUBBLE = booleanPreferencesKey("cursor_bubble_enabled")
+        val CONTINUOUS_LISTENING = booleanPreferencesKey("continuous_listening_enabled")
     }
 
     val settingsFlow: Flow<MacDiveSettings> = context.macDiveDataStore.data.map { prefs ->
@@ -98,6 +102,8 @@ class SettingsRepository(private val context: Context) {
             pauseMicInProtected = prefs[Keys.PAUSE_MIC_PROTECTED] ?: true,
             hideOrbInProtected = prefs[Keys.HIDE_ORB_PROTECTED] ?: true,
             confirmRiskyActions = prefs[Keys.CONFIRM_RISKY] ?: true,
+            cursorBubbleEnabled = prefs[Keys.CURSOR_BUBBLE] ?: true,
+            continuousListeningEnabled = prefs[Keys.CONTINUOUS_LISTENING] ?: true,
         )
     }
 
@@ -135,5 +141,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setConfirmRiskyActions(enabled: Boolean) {
         context.macDiveDataStore.edit { it[Keys.CONFIRM_RISKY] = enabled }
+    }
+
+    suspend fun setCursorBubbleEnabled(enabled: Boolean) {
+        context.macDiveDataStore.edit { it[Keys.CURSOR_BUBBLE] = enabled }
+    }
+
+    suspend fun setContinuousListeningEnabled(enabled: Boolean) {
+        context.macDiveDataStore.edit { it[Keys.CONTINUOUS_LISTENING] = enabled }
     }
 }

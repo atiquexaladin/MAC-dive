@@ -46,85 +46,119 @@ object CommandParser {
         engine: ParserEngine,
         bankingGuardEnabled: Boolean,
     ): ParsedCommand {
-        val text = raw.trim()
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ParsedCommand.Unknown(trimmed)
+        val text = normalizeHinglish(trimmed)
         val lower = text.lowercase(Locale.ROOT)
-        if (text.isEmpty()) return ParsedCommand.Unknown(text)
 
         // 1. Banking & Payment Safety Guard ALWAYS runs first when enabled
-        if (bankingGuardEnabled && PrivacyRedactor.isRiskyBankingCommand(text)) {
+        if (bankingGuardEnabled &&
+            (PrivacyRedactor.isRiskyBankingCommand(trimmed) || PrivacyRedactor.isRiskyBankingCommand(text))
+        ) {
             return ParsedCommand.Blocked(
                 "Blocked: banking, UPI payments, OTP, and PIN actions are disabled for your safety."
             )
         }
 
         // 2. Help / What can you do
-        if (lower == "help" || lower.contains("kya kar sakte") || lower.contains("commands")) {
+        if (lower == "help" || lower.contains("kya kar sakte") || lower.contains("kya kar sakta") ||
+            lower.contains("commands") || lower.contains("madad") || lower.contains("kaise use")
+        ) {
             return ParsedCommand.Help(
-                "Try: \"click Search\", \"type funny cats\", \"scroll down\", \"next reel\", \"screen pe kya hai\", \"cursor test\", \"phone ai\", \"YouTube kholo\", or \"screenshot\"."
+                "Try: \"YouTube khol de\", \"skip ad\", \"like maar\", \"thoda neeche\", \"isme likh biryani\", \"screen pe kya hai\", \"wapis ja\", ya \"phone ai\"."
             )
         }
 
         // 2a. Hand off to phone's built-in AI Assistant (Gemini / Google Assistant / System Voice)
         if (lower.contains("phone ai") || lower.contains("system ai") || lower.contains("ask ai") ||
-            lower.contains("ask gemini") || lower.contains("open gemini") || lower.contains("system assistant")
+            lower.contains("ask gemini") || lower.contains("open gemini") || lower.contains("system assistant") ||
+            lower.contains("gemini kholo")
         ) {
             return ParsedCommand.OpenSystemAssistant
         }
 
         // 2b. Live Cursor Demo / Test
-        if (lower.contains("cursor test") || lower.contains("pointer dikhao") || lower.contains("test cursor") || lower.contains("cursor dikhao")) {
+        if (lower.contains("cursor test") || lower.contains("pointer dikhao") || lower.contains("test cursor") ||
+            lower.contains("cursor dikhao") || lower.contains("cursor check")
+        ) {
             return ParsedCommand.CursorDemo
         }
 
-        // 2c. Screen reading ("screen pe kya hai", "read screen", "buttons batao")
-        if (lower.contains("screen pe kya") || lower.contains("what is on screen") || lower.contains("what's on screen") ||
-            lower.contains("read screen") || lower.contains("buttons batao") || lower.contains("kya dikh raha")
+        // 2c. Screen reading ("screen pe kya hai", "read screen", "buttons batao", "yaha kya dikh raha")
+        if (lower.contains("screen pe kya") || lower.contains("screen par kya") || lower.contains("screen mein kya") ||
+            lower.contains("what is on screen") || lower.contains("what's on screen") ||
+            lower.contains("read screen") || lower.contains("screen padho") || lower.contains("screen read") ||
+            lower.contains("buttons batao") || lower.contains("kya dikh raha") || lower.contains("yahan kya hai")
         ) {
             return ParsedCommand.ReadScreen
         }
 
-        // 2d. Scroll & Swipe ("scroll down", "neeche jao", "upar scroll karo", "next reel", "swipe left")
+        // 2d. Common quick button taps in everyday Hinglish (YouTube / Reels / WhatsApp / Dialogs)
+        quickButtonCommand(lower)?.let { return ParsedCommand.ClickScreen(it) }
+
+        // 2e. Scroll & Swipe ("thoda neeche", "aur neeche", "neeche kar", "upar kar", "next reel", "swipe left")
         when {
-            lower.contains("next reel") || lower.contains("next video") || lower.contains("agla video") || lower.contains("agla reel") ->
+            lower.contains("next reel") || lower.contains("next video") || lower.contains("agla video") ||
+                lower.contains("agla reel") || lower.contains("next short") || lower.contains("agla short") ||
+                lower.contains("aage video") || lower.contains("dusra video") || lower.contains("doosra video") ->
                 return ParsedCommand.ScrollScreen("NEXT_REEL")
-            lower.contains("previous reel") || lower.contains("previous video") || lower.contains("pichla video") || lower.contains("pichla reel") ->
+            lower.contains("previous reel") || lower.contains("previous video") || lower.contains("pichla video") ||
+                lower.contains("pichla reel") || lower.contains("pichla short") || lower.contains("peeche video") ->
                 return ParsedCommand.ScrollScreen("PREV_REEL")
-            lower.contains("scroll down") || lower.contains("neeche scroll") || lower.contains("niche scroll") ||
-                lower.contains("neeche jao") || lower.contains("niche jao") || lower == "down" || lower.contains("नीचे स्क्रॉल") ->
+            lower.contains("scroll down") || lower.contains("neeche scroll") || lower.contains("neeche jao") ||
+                lower.contains("thoda neeche") || lower.contains("aur neeche") || lower.contains("neeche kar") ||
+                lower.contains("neeche dekho") || lower.contains("neeche khisko") || lower.contains("scroll karo") ||
+                lower == "neeche" || lower == "down" || lower.contains("नीचे") ->
                 return ParsedCommand.ScrollScreen("DOWN")
             lower.contains("scroll up") || lower.contains("upar scroll") || lower.contains("upar jao") ||
-                lower == "up" || lower.contains("ऊपर स्क्रॉल") ->
+                lower.contains("thoda upar") || lower.contains("aur upar") || lower.contains("upar kar") ||
+                lower.contains("upar dekho") || lower.contains("top pe ja") || lower == "upar" ||
+                lower == "up" || lower.contains("ऊपर") ->
                 return ParsedCommand.ScrollScreen("UP")
-            lower.contains("swipe left") || lower.contains("left swipe") || lower.contains("baaye swipe") ->
+            lower.contains("swipe left") || lower.contains("left swipe") || lower.contains("baaye swipe") ||
+                lower.contains("left kar") || lower.contains("aage swipe") ->
                 return ParsedCommand.ScrollScreen("LEFT")
-            lower.contains("swipe right") || lower.contains("right swipe") || lower.contains("daaye swipe") ->
+            lower.contains("swipe right") || lower.contains("right swipe") || lower.contains("daaye swipe") ||
+                lower.contains("right kar") ->
                 return ParsedCommand.ScrollScreen("RIGHT")
         }
 
-        // 2e. Type / Write on active screen text field ("type hello", "likho funny cats", "enter ...")
-        val typePrefixes = listOf("type ", "likho ", "write ", "enter ")
-        for (prefix in typePrefixes) {
-            if (lower.startsWith(prefix)) {
-                val payload = text.substring(prefix.length).trim()
-                val submit = lower.endsWith(" and search") || lower.endsWith(" and send") || lower.endsWith(" aur bhejo")
-                val cleaned = payload.replace(Regex("(?i)\\s+(and search|and send|aur bhejo)$"), "").trim()
-                if (cleaned.isNotEmpty()) return ParsedCommand.TypeOnScreen(cleaned, submit)
+        // 2f. Type / Write on active screen text field ("type hello", "isme likh biryani", "search mein dal ...")
+        val typeStartRegex = Regex(
+            "(?i)^(?:type|likho|likh\\s+de|likh\\s+do|likh|write|enter|isme\\s+likho?|yahan\\s+likho?|search\\s+(?:mein|me|box\\s+mein|box\\s+me)\\s+(?:dal|daal|daalo|likho?|type)|daal\\s+de|daal\\s+do)\\s+(.+)$"
+        )
+        typeStartRegex.find(text)?.let { match ->
+            val payload = match.groupValues[1].trim()
+            val submit = lower.endsWith(" and search") || lower.endsWith(" and send") ||
+                lower.endsWith(" aur bhejo") || lower.endsWith(" aur search") ||
+                lower.contains("search mein") || lower.contains("search me")
+            val cleaned = payload.replace(Regex("(?i)\\s+(and search|and send|aur bhejo|aur search|search karo)$"), "").trim()
+            if (cleaned.isNotEmpty()) return ParsedCommand.TypeOnScreen(cleaned, submit)
+        }
+        if (lower.contains("mein likho") || lower.contains("me likho") || lower.contains("mein likh") || lower.contains("me likh")) {
+            val after = text.replace(Regex("(?i).*?(?:likho|likh\\s+de|likh\\s+do|likh)\\s+"), "").trim()
+            if (after.isNotEmpty() && !after.equals(text, ignoreCase = true)) {
+                return ParsedCommand.TypeOnScreen(after, submit = true)
             }
         }
-        if (lower.contains("mein likho") || lower.contains("me likho")) {
-            val after = text.substringAfter("likho").trim()
-            if (after.isNotEmpty()) return ParsedCommand.TypeOnScreen(after, submit = true)
-        }
 
-        // 2f. Tap / Click any visible button or text ("click Subscribe", "tap Search", "Like dabao")
-        val clickStartRegex = Regex("(?i)^(?:click|tap|press|touch|select|hit)\\s+(?:on\\s+)?(?:the\\s+)?(.+?)(?:\\s+button)?$")
+        // 2g. Tap / Click any visible button or text ("click Subscribe", "tap Search", "Like daba de", "pehla wala click karo")
+        val clickStartRegex = Regex("(?i)^(?:click|tap|press|touch|select|hit|daba|dabao)\\s+(?:on\\s+|pe\\s+|par\\s+)?(?:the\\s+)?(.+?)(?:\\s+(?:button|wala|ko|kar|karo|de|do))?$")
         clickStartRegex.find(text)?.let { match ->
             val target = match.groupValues[1].trim()
-            if (target.isNotEmpty()) return ParsedCommand.ClickScreen(target)
+            if (target.isNotEmpty()) return ParsedCommand.ClickScreen(normalizeOrdinal(target))
         }
-        if (lower.contains("pe click") || lower.contains("par click") || lower.contains("pe tap") || lower.contains("dabao") || lower.contains("daba do")) {
-            val target = text.replace(Regex("(?i)\\b(pe|par|click|tap|karo|dabao|daba|do|button|ko|press)\\b"), "").trim()
-            if (target.isNotEmpty()) return ParsedCommand.ClickScreen(target)
+        if (lower.contains("pe click") || lower.contains("par click") || lower.contains("pe tap") ||
+            lower.contains("par tap") || lower.contains("pe touch") || lower.contains("par touch") ||
+            lower.contains("dabao") || lower.contains("daba do") || lower.contains("daba de") ||
+            lower.contains("click kar") || lower.contains("click karo") || lower.contains("tap kar") ||
+            lower.contains("tap karo") || lower.contains("maar") || lower.contains("दबाओ") || lower.contains("क्लिक")
+        ) {
+            val target = text.replace(
+                Regex("(?i)\\b(pe|par|click|tap|karo|kar|dabao|daba|do|de|button|ko|press|touch|maar|maaro|wala|दबाओ|क्लिक)\\b"),
+                ""
+            ).trim()
+            if (target.isNotEmpty()) return ParsedCommand.ClickScreen(normalizeOrdinal(target))
         }
 
         // 3. Floating Voice Orb / Live Cursor Mode
@@ -223,15 +257,18 @@ object CommandParser {
         when {
             lower.contains("screenshot") || lower.contains("screen shot") || lower.contains("स्क्रीनशॉट") ->
                 return ParsedCommand.AccessibilityGlobal("SCREENSHOT")
-            lower.contains("go home") || lower == "home" || lower.contains("home screen") ->
+            lower.contains("go home") || lower == "home" || lower.contains("home screen") ||
+                lower.contains("home pe ja") || lower.contains("bahar nikal") || lower.contains("sab band") ->
                 return ParsedCommand.AccessibilityGlobal("HOME")
-            lower.contains("go back") || lower == "back" || lower.contains("peeche jao") ->
+            lower.contains("go back") || lower == "back" || lower.contains("peeche jao") ||
+                lower.contains("peeche aa") || lower.contains("wapis ja") || lower.contains("wapis aa") ||
+                lower.contains("bahar aa") || lower.contains("back kar") || lower.contains("back karo") ->
                 return ParsedCommand.AccessibilityGlobal("BACK")
-            lower.contains("recent") ->
+            lower.contains("recent") || lower.contains("pichla app") || lower.contains("background app") ->
                 return ParsedCommand.AccessibilityGlobal("RECENTS")
-            lower.contains("notification") && (lower.contains("open") || lower.contains("show") || lower.contains("kholo")) ->
+            lower.contains("notification") && (lower.contains("open") || lower.contains("show") || lower.contains("kholo") || lower.contains("khol")) ->
                 return ParsedCommand.AccessibilityGlobal("NOTIFICATIONS")
-            lower.contains("quick setting") ->
+            lower.contains("quick setting") || lower.contains("upar se kheecho") ->
                 return ParsedCommand.AccessibilityGlobal("QUICK_SETTINGS")
             lower.contains("lock screen") || lower.contains("phone lock") || lower.contains("screen lock") ->
                 return ParsedCommand.AccessibilityGlobal("LOCK")
@@ -260,8 +297,8 @@ object CommandParser {
         }
 
         // 13. Call / Dialer
-        if (lower.startsWith("call ") || lower.contains("phone lagao") || lower.contains("dial ") || lower.contains("call karo")) {
-            val cleaned = text.replace(Regex("(?i)\\b(call|karo|phone|lagao|dial|to|ko)\\b"), "").trim()
+        if (lower.startsWith("call ") || lower.contains("phone lagao") || lower.contains("dial ") || lower.contains("call karo") || lower.contains("call kar")) {
+            val cleaned = text.replace(Regex("(?i)\\b(call|karo|kar|phone|lagao|dial|to|ko)\\b"), "").trim()
             return ParsedCommand.Call(cleaned)
         }
 
@@ -274,8 +311,8 @@ object CommandParser {
         }
 
         // 15. YouTube search / play
-        if (lower.contains("youtube") && (lower.contains("play") || lower.contains("search") || lower.contains("chalao") || lower.contains("pe "))) {
-            val q = text.replace(Regex("(?i)\\b(youtube|on|pe|par|play|search|chalao|karo|lagao|song|video)\\b"), "").trim()
+        if (lower.contains("youtube") && (lower.contains("play") || lower.contains("search") || lower.contains("chalao") || lower.contains("pe ") || lower.contains("par ") || lower.contains("mein "))) {
+            val q = text.replace(Regex("(?i)\\b(youtube|on|pe|par|mein|me|play|search|chalao|chala|karo|kar|lagao|laga|song|video|de|do)\\b"), "").trim()
             if (q.isNotEmpty()) return ParsedCommand.SearchYouTube(q)
             return ParsedCommand.OpenApp("YouTube")
         }
@@ -288,24 +325,141 @@ object CommandParser {
         }
 
         // 17. Web search
-        if (lower.startsWith("search ") || lower.startsWith("google ") || lower.contains("search karo") || lower.contains("google pe")) {
-            val q = text.replace(Regex("(?i)\\b(google|search|karo|pe|par|on|for)\\b"), "").trim()
+        if (lower.startsWith("search ") || lower.startsWith("google ") || lower.contains("search karo") || lower.contains("search kar") || lower.contains("google pe")) {
+            val q = text.replace(Regex("(?i)\\b(google|search|karo|kar|pe|par|on|for|mein|me)\\b"), "").trim()
             if (q.isNotEmpty()) return ParsedCommand.SearchWeb(q)
         }
 
-        // 18. Open App ("YouTube kholo", "open WhatsApp", "camera open karo")
-        if (lower.contains("open") || lower.contains("kholo") || lower.contains("chalao") || lower.contains("launch") || lower.contains("खोलो")) {
-            val app = text.replace(Regex("(?i)\\b(open|kholo|chalao|launch|karo|app|please|zara|खोलो)\\b"), "").trim()
-            if (app.isNotEmpty()) return ParsedCommand.OpenApp(app)
+        // 18. Open App ("YouTube khol de", "WhatsApp chalu karo", "Instagram pe ja", "open camera")
+        if (lower.contains("open") || lower.contains("kholo") || lower.contains("khol de") ||
+            lower.contains("khol do") || lower.contains("chalao") || lower.contains("chalu kar") ||
+            lower.contains("launch") || lower.contains("start kar") || lower.contains("pe ja") ||
+            lower.contains("par ja") || lower.contains("खोलो") || lower.contains("खोल")
+        ) {
+            val app = text.replace(
+                Regex("(?i)\\b(open|kholo|khol|chalao|chalu|launch|start|karo|kar|de|do|pe|par|ja|jao|app|please|zara|bhai|yaar|खोलो|खोल)\\b"),
+                ""
+            ).trim()
+            if (app.isNotEmpty()) return ParsedCommand.OpenApp(resolveAppAlias(app))
         }
 
-        // 19. Direct well-known app name spoken alone ("youtube", "whatsapp", "camera", "calculator")
-        val quickApps = listOf("youtube", "whatsapp", "instagram", "chrome", "camera", "calculator", "maps", "spotify", "gmail", "settings", "photos", "gallery", "telegram", "play store", "clock")
-        if (quickApps.any { lower == it || lower == "$it app" }) {
-            return ParsedCommand.OpenApp(text)
+        // 19. Direct well-known app name spoken alone ("youtube", "whatsapp", "insta", "camera")
+        val quickApps = mapOf(
+            "youtube" to "YouTube", "yt" to "YouTube",
+            "whatsapp" to "WhatsApp", "wp" to "WhatsApp",
+            "instagram" to "Instagram", "insta" to "Instagram",
+            "facebook" to "Facebook", "fb" to "Facebook",
+            "chrome" to "Chrome",
+            "camera" to "Camera", "cam" to "Camera",
+            "calculator" to "Calculator", "calc" to "Calculator",
+            "maps" to "Maps",
+            "spotify" to "Spotify",
+            "gmail" to "Gmail",
+            "settings" to "Settings",
+            "photos" to "Photos",
+            "gallery" to "Gallery",
+            "telegram" to "Telegram",
+            "play store" to "Play Store",
+            "clock" to "Clock",
+        )
+        quickApps[lower]?.let { return ParsedCommand.OpenApp(it) }
+        quickApps[lower.removeSuffix(" app").trim()]?.let { return ParsedCommand.OpenApp(it) }
+
+        return ParsedCommand.Unknown(trimmed)
+    }
+
+    private fun normalizeHinglish(raw: String): String {
+        var s = raw.trim()
+        // Devanagari -> Hinglish action keywords
+        val devanagariMap = listOf(
+            "खोलो" to "kholo", "खोल दो" to "khol do", "खोल दे" to "khol de", "खोल" to "khol",
+            "चालू करो" to "chalu karo", "चालू कर" to "chalu kar", "बंद करो" to "band karo", "बंद" to "band",
+            "नीचे स्क्रॉल" to "neeche scroll", "ऊपर स्क्रॉल" to "upar scroll",
+            "नीचे" to "neeche", "ऊपर" to "upar", "पीछे जाओ" to "peeche jao", "पीछे" to "peeche",
+            "वापस जाओ" to "wapis ja", "वापस" to "wapis", "दबाओ" to "dabao", "क्लिक करो" to "click karo",
+            "क्लिक" to "click", "लिखो" to "likho", "टाइप करो" to "type", "लाइक" to "like",
+            "सब्सक्राइब" to "subscribe", "स्किप" to "skip", "शेयर" to "share", "कमेंट" to "comment",
+            "भेजो" to "send", "यूट्यूब" to "youtube", "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp",
+            "इंस्टाग्राम" to "instagram", "गूगल" to "google", "कैमरा" to "camera",
+            "टॉर्च" to "torch", "बैटरी" to "battery", "आवाज़" to "awaaz", "आवाज" to "awaaz",
+        )
+        for ((src, dst) in devanagariMap) {
+            if (s.contains(src)) s = s.replace(src, dst)
         }
 
-        return ParsedCommand.Unknown(text)
+        // Common speech-to-text phonetic fixes for Indian English / Hinglish
+        val regexFixes = listOf(
+            Regex("""(?i)\byou\s+tube\b""") to "youtube",
+            Regex("""(?i)\b(what'?s\s*up|watt\s*sapp|whats\s+app|what\s+sap)\b""") to "whatsapp",
+            Regex("""(?i)\binsta\s+gram\b""") to "instagram",
+            Regex("""(?i)\bface\s+book\b""") to "facebook",
+            Regex("""(?i)\btele\s+gram\b""") to "telegram",
+            Regex("""(?i)\bspoti\s+fy\b""") to "spotify",
+            Regex("""(?i)\b(gogle|gugle|goggle)\b""") to "google",
+            Regex("""(?i)\b(scrol|skrol|skroll)\b""") to "scroll",
+            Regex("""(?i)\b(sarch|sarsh|serch)\b""") to "search",
+            Regex("""(?i)\b(subskribe|subscrib|sub scribe)\b""") to "subscribe",
+            Regex("""(?i)\b(komment|koment)\b""") to "comment",
+            Regex("""(?i)\b(niche|neche|nichi)\b""") to "neeche",
+            Regex("""(?i)\b(ooper|uper|uppar)\b""") to "upar",
+            Regex("""(?i)\b(vapas|vapis|wapas|waapas)\b""") to "wapis",
+            Regex("""(?i)\b(piche|peche|pichhe)\b""") to "peeche",
+            Regex("""(?i)\b(skrin|scren)\b""") to "screen",
+            Regex("""(?i)\b(karsor|curser|carsor)\b""") to "cursor",
+            Regex("""(?i)\b(aawaz|awaz|avaaz)\b""") to "awaaz",
+            Regex("""(?i)\b(kr|kro)\b""") to "karo",
+            Regex("""(?i)\b(mick|maik)\b""") to "mic",
+        )
+        for ((pattern, replacement) in regexFixes) {
+            s = s.replace(pattern, replacement)
+        }
+        return s.replace(Regex("""\s+"""), " ").trim()
+    }
+
+    private fun quickButtonCommand(lower: String): String? {
+        return when {
+            lower.contains("skip ad") || lower.contains("skip karo") || lower == "skip" -> "Skip"
+            lower.contains("subscribe kar") || lower.contains("subscribe dab") || lower == "subscribe" -> "Subscribe"
+            lower.contains("like maar") || lower.contains("like kar") || lower.contains("like dab") || lower == "like" -> "Like"
+            lower.contains("comment khol") || lower.contains("comments dikhao") || lower.contains("comment dab") -> "Comment"
+            lower.contains("share dab") || lower.contains("share kar") -> "Share"
+            lower.contains("send kar") || lower.contains("send dab") || lower.contains("bhej de") || lower.contains("bhej do") -> "Send"
+            lower.contains("follow kar") || lower.contains("follow dab") -> "Follow"
+            lower.contains("allow kar") || lower.contains("allow dab") -> "Allow"
+            lower.contains("accept kar") -> "Accept"
+            lower.contains("ok kar") || lower.contains("okay kar") || lower.contains("ok dab") -> "OK"
+            lower.contains("done dab") || lower.contains("done kar") -> "Done"
+            lower.contains("save kar") || lower.contains("save dab") -> "Save"
+            lower.contains("close kar") || lower.contains("cancel kar") || lower.contains("dismiss kar") ->
+                if (lower.contains("cancel")) "Cancel" else "Close"
+            lower == "pause" || lower.contains("pause kar") -> "Pause"
+            lower == "play" || lower.contains("play kar") -> "Play"
+            else -> null
+        }
+    }
+
+    private fun normalizeOrdinal(target: String): String {
+        val l = target.lowercase(Locale.ROOT)
+        return when {
+            l == "pehla" || l == "pahla" || l == "1st" || l == "first" -> "first"
+            l == "doosra" || l == "dusra" || l == "2nd" || l == "second" -> "second"
+            l == "teesra" || l == "tisra" || l == "3rd" || l == "third" -> "third"
+            l == "chautha" || l == "4th" || l == "fourth" -> "fourth"
+            else -> target
+        }
+    }
+
+    private fun resolveAppAlias(name: String): String {
+        return when (name.lowercase(Locale.ROOT)) {
+            "yt" -> "YouTube"
+            "wp" -> "WhatsApp"
+            "insta" -> "Instagram"
+            "fb" -> "Facebook"
+            "cam" -> "Camera"
+            "calc" -> "Calculator"
+            "ps" -> "Play Store"
+            else -> name
+        }
     }
 
     private fun extractTime(lower: String): Pair<Int, Int>? {

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -122,6 +123,8 @@ fun HomeScreen(
     onOpenWifi: () -> Unit,
     onCheckBattery: () -> Unit,
     onToggleOrb: () -> Unit,
+    onToggleCursorBubble: (Boolean) -> Unit,
+    onToggleContinuousListening: (Boolean) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenModels: () -> Unit,
@@ -345,6 +348,55 @@ fun HomeScreen(
                                         text = if (accessibilityEnabled) "Control: ON" else "Enable Control",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (accessibilityEnabled) EmeraldLight else AmberTorch,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("home_toggle_cursor_bubble")
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (settings.cursorBubbleEnabled) CyanPrimary.copy(alpha = 0.16f) else SurfaceElevated)
+                                        .border(
+                                            1.dp,
+                                            if (settings.cursorBubbleEnabled) CyanPrimary.copy(alpha = 0.55f) else BorderSubtle,
+                                            RoundedCornerShape(12.dp),
+                                        )
+                                        .clickable { onToggleCursorBubble(!settings.cursorBubbleEnabled) }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (settings.cursorBubbleEnabled) "Cursor Text: ON" else "Cursor Text: OFF",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (settings.cursorBubbleEnabled) CyanBright else TextMuted,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("home_toggle_continuous_listen")
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (settings.continuousListeningEnabled) CyanPrimary.copy(alpha = 0.16f) else SurfaceElevated)
+                                        .border(
+                                            1.dp,
+                                            if (settings.continuousListeningEnabled) CyanPrimary.copy(alpha = 0.55f) else BorderSubtle,
+                                            RoundedCornerShape(12.dp),
+                                        )
+                                        .clickable { onToggleContinuousListening(!settings.continuousListeningEnabled) }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (settings.continuousListeningEnabled) "Auto-Listen: ON" else "Auto-Listen: OFF",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (settings.continuousListeningEnabled) CyanBright else TextMuted,
                                     )
                                 }
                             }

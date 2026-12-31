@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,6 +15,8 @@ import com.example.core.HinglishAssistantBrain
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
 import kotlinx.coroutines.delay
+import com.example.data.HfModelItem
+import com.example.data.HuggingFaceRepository
 import com.example.data.MacDiveRepository
 import com.example.data.local.CommandLogEntity
 import com.example.data.local.MacDiveDatabase
@@ -54,6 +58,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val repository = MacDiveRepository(MacDiveDatabase.getInstance(appContext))
     private val settingsRepository = SettingsRepository(appContext)
+    private val huggingFaceRepository = HuggingFaceRepository()
     val deviceController = DeviceController(appContext)
 
     private val voiceManager = VoiceManager(appContext) { spokenText ->
@@ -68,6 +73,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _privacySearch = MutableStateFlow("")
     val privacySearch: StateFlow<String> = _privacySearch.asStateFlow()
+
+    private val _hfQuery = MutableStateFlow("Qwen")
+    val hfQuery: StateFlow<String> = _hfQuery.asStateFlow()
+
+    private val _hfModels = MutableStateFlow<List<HfModelItem>>(emptyList())
+    val hfModels: StateFlow<List<HfModelItem>> = _hfModels.asStateFlow()
+
+    private val _hfIsLive = MutableStateFlow(false)
+    val hfIsLive: StateFlow<Boolean> = _hfIsLive.asStateFlow()
+
+    private val _hfLoading = MutableStateFlow(false)
+    val hfLoading: StateFlow<Boolean> = _hfLoading.asStateFlow()
+
+    private val _hfError = MutableStateFlow<String?>(null)
+    val hfError: StateFlow<String?> = _hfError.asStateFlow()
 
     private val _pendingConfirmation = MutableStateFlow<PendingConfirmation?>(null)
     val pendingConfirmation: StateFlow<PendingConfirmation?> = _pendingConfirmation.asStateFlow()
@@ -136,6 +156,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentTab.value = tab
         if (tab == MacDiveTab.MODELS || tab == MacDiveTab.PRIVACY || tab == MacDiveTab.SETTINGS) {
             refreshSystemState()
+        }
+        if (tab == MacDiveTab.MODELS && _hfModels.value.isEmpty() && !_hfLoading.value) {
+            searchHuggingFace(_hfQuery.value)
         }
     }
 
@@ -528,6 +551,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setConfirmRisky(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setConfirmRiskyActions(enabled) }
+    }
+
+    fun setCursorBubbleEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setCursorBubbleEnabled(enabled) }
+    }
+
+    fun setContinuousListeningEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setContinuousListeningEnabled(enabled) }
+    }
+
+    fun updateHfQuery(query: String) {
+        _hfQuery.value = query
+    }
+
+    fun searchHuggingFace(query: String = _hfQuery.value) {
+        val clean = query.trim().ifEmpty { "Qwen" }
+        _hfQuery.value = clean
+        viewModelScope.launch {
+            _hfLoading.value = true
+            _hfError.value = null
+            val result = huggingFaceRepository.searchGgufModels(clean)
+            _hfModels.value = result.models
+            _hfIsLive.value = result.isLive
+            _hfError.value = result.errorMessage
+            _hfLoading.value = false
+        }
+    }
+
+    fun openHuggingFaceModel(repoId: String) {
+        val safeUrl = "https://huggingface.co/${repoId.trim()}"
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+        }.onFailure {
+            _uiBanner.value = "Could not open browser for $repoId."
+        }
     }
 
     fun clearHistory() {

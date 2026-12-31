@@ -120,6 +120,11 @@ private fun MacDiveApp(viewModel: MainViewModel) {
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val uiBanner by viewModel.uiBanner.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
+    val hfQuery by viewModel.hfQuery.collectAsStateWithLifecycle()
+    val hfModels by viewModel.hfModels.collectAsStateWithLifecycle()
+    val hfIsLive by viewModel.hfIsLive.collectAsStateWithLifecycle()
+    val hfLoading by viewModel.hfLoading.collectAsStateWithLifecycle()
+    val hfError by viewModel.hfError.collectAsStateWithLifecycle()
 
     var micPermissionGranted by remember {
         mutableStateOf(
@@ -226,6 +231,11 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         uiBanner = uiBanner,
                         micPermissionGranted = micPermissionGranted,
                         accessibilityEnabled = accessibilityEnabled,
+                        hfQuery = hfQuery,
+                        hfModels = hfModels,
+                        hfIsLive = hfIsLive,
+                        hfLoading = hfLoading,
+                        hfError = hfError,
                         onMicTap = onMicTap,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                         contentBottomPadding = contentBottomPadding,
@@ -257,6 +267,11 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         uiBanner = uiBanner,
                         micPermissionGranted = micPermissionGranted,
                         accessibilityEnabled = accessibilityEnabled,
+                        hfQuery = hfQuery,
+                        hfModels = hfModels,
+                        hfIsLive = hfIsLive,
+                        hfLoading = hfLoading,
+                        hfError = hfError,
                         onMicTap = onMicTap,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                         contentBottomPadding = contentBottomPadding,
@@ -289,6 +304,11 @@ private fun ScreenRouter(
     uiBanner: String?,
     micPermissionGranted: Boolean,
     accessibilityEnabled: Boolean,
+    hfQuery: String,
+    hfModels: List<com.example.data.HfModelItem>,
+    hfIsLive: Boolean,
+    hfLoading: Boolean,
+    hfError: String?,
     onMicTap: () -> Unit,
     onRequestMic: () -> Unit,
     contentBottomPadding: PaddingValues,
@@ -314,6 +334,8 @@ private fun ScreenRouter(
             onOpenWifi = viewModel::openWifiQuick,
             onCheckBattery = viewModel::announceBatteryQuick,
             onToggleOrb = viewModel::toggleOrbQuick,
+            onToggleCursorBubble = viewModel::setCursorBubbleEnabled,
+            onToggleContinuousListening = viewModel::setContinuousListeningEnabled,
             onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },
             onOpenOverlaySettings = { viewModel.deviceController.openSettingsScreen("OVERLAY") },
             onOpenModels = { viewModel.selectTab(MacDiveTab.MODELS) },
@@ -339,7 +361,15 @@ private fun ScreenRouter(
             hardware = hardware,
             ttsReady = voiceState.ttsReady,
             accessibilityEnabled = accessibilityEnabled,
+            hfQuery = hfQuery,
+            hfModels = hfModels,
+            hfIsLive = hfIsLive,
+            hfLoading = hfLoading,
+            hfError = hfError,
             onSelectEngine = viewModel::setActiveEngine,
+            onHfQueryChange = viewModel::updateHfQuery,
+            onSearchHf = viewModel::searchHuggingFace,
+            onOpenHfModel = viewModel::openHuggingFaceModel,
             onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },
             onOpenOverlaySettings = { viewModel.deviceController.openSettingsScreen("OVERLAY") },
             bottomPadding = contentBottomPadding,
@@ -368,6 +398,8 @@ private fun ScreenRouter(
             accessibilityEnabled = accessibilityEnabled,
             onSelectLanguage = viewModel::setVoiceLanguage,
             onToggleTts = viewModel::setTtsEnabled,
+            onToggleCursorBubble = viewModel::setCursorBubbleEnabled,
+            onToggleContinuousListening = viewModel::setContinuousListeningEnabled,
             onSpeechRateChange = viewModel::setSpeechRate,
             onTestVoice = viewModel::testTtsVoice,
             onRequestMicPermission = onRequestMic,

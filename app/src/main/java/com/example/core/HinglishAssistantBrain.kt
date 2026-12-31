@@ -43,7 +43,9 @@ object HinglishAssistantBrain {
         if (lower.startsWith("type ") || lower.startsWith("likho ") || lower.startsWith("write ")) {
             return listOf(trimmed)
         }
-        val parts = trimmed.split(Regex("""\s+(?:aur|and|then|phir|uske baad)\s+""", RegexOption.IGNORE_CASE))
+        val parts = trimmed.split(
+            Regex("""\s+(?:aur\s+phir|aur\s+fir|and\s+then|uske\s+baad|aur|and|then|phir|fir)\s+""", RegexOption.IGNORE_CASE)
+        )
             .map { it.trim() }
             .filter { it.length >= 2 }
         return if (parts.size in 2..3) parts else listOf(trimmed)
@@ -59,7 +61,7 @@ object HinglishAssistantBrain {
         val lite = engine == ParserEngine.LOCAL_FAST
 
         // Stop speaking / quiet
-        if (lower in listOf("chup", "chup raho", "stop talking", "ruk jao", "bas", "shant", "be quiet")) {
+        if (lower in listOf("chup", "chup raho", "chup ho ja", "stop talking", "stop listening", "ruk jao", "bas", "bas kar", "shant", "be quiet", "sunna band")) {
             return if (lite) "Stopped." else "Theek hai, ruk gaya hoon."
         }
 
@@ -84,12 +86,35 @@ object HinglishAssistantBrain {
             }
         }
 
-        // How are you / small talk
-        if (lower.contains("kaise ho") || lower.contains("kya haal") || lower.contains("how are you") || lower.contains("kaisi ho")) {
-            return if (lite) "I'm ready!" else "Main ekdum mast aur zero-lag hoon! Battery abhi $batteryPercent% hai. Boliye kya karna hai?"
+        // Everyday Hinglish casual check-ins
+        if (lower.contains("kaise ho") || lower.contains("kya haal") || lower.contains("how are you") ||
+            lower.contains("kaisi ho") || lower.contains("kya scene") || lower.contains("kya chal raha") ||
+            lower.contains("kya kar raha") || lower.contains("kya kar rahe")
+        ) {
+            return if (lite) "Ready!" else "Sab badhiya chal raha hai bhai! Main zero-lag ready hoon — battery $batteryPercent% hai. Bolo kya kaam karun?"
         }
 
-        // Identity / Sky-style capabilities
+        if (lower.contains("sun na") || lower == "suno" || lower == "arey" || lower == "yaar" || lower.contains("ek kaam kar")) {
+            return if (lite) "Yes?" else "Haan bolo bhai, sun raha hoon! Kya karna hai?"
+        }
+
+        if (lower in listOf("acha", "accha", "thik hai", "theek hai", "sahi hai", "ok", "okay", "samajh gaya", "han", "haan")) {
+            return if (lite) "Got it." else "Sahi hai! Koi aur kaam ho toh seedha bolo."
+        }
+
+        if (lower.contains("mood off") || lower.contains("sad hoon") || lower.contains("tension")) {
+            return if (lite) "Stay strong!" else "Arey koi baat nahi bhai, mood fresh karo — bol toh YouTube pe gaana laga doon ya ek mast joke sunaun?"
+        }
+
+        if (lower.contains("gaana sunna") || lower.contains("gana sunna") || lower.contains("music sunna")) {
+            return if (lite) "Say: YouTube play song" else "Bolo kaunsa gaana? Jaise 'YouTube pe Arijit Singh chalao'!"
+        }
+
+        if (lower.contains("video dekhna")) {
+            return if (lite) "Say: YouTube kholo" else "Bolo kaunsi video dekhni hai? Main YouTube khol ke search kar dunga."
+        }
+
+        // Identity / capabilities
         if (lower.contains("tum kaun") || lower.contains("who are you") || lower.contains("tera naam") || lower.contains("your name")) {
             return if (lite) "I am MACdive." else "Main MACdive hoon — aapka privacy-first local voice assistant. Voice se apps kholna, live cursor se buttons tap karna, likhna, scroll karna, aur screen padhna — sab on-device karta hoon!"
         }
@@ -100,7 +125,7 @@ object HinglishAssistantBrain {
         }
 
         // Compliments
-        if (lower in listOf("nice", "mast", "awesome", "great", "badhiya", "bahut accha", "good job", "cool", "shabash")) {
+        if (lower in listOf("nice", "mast", "awesome", "great", "badhiya", "bahut accha", "good job", "cool", "shabash", "op", "zabardast")) {
             return if (lite) "Thanks!" else "Shukriya! Aur kuch control karna ho toh seedha bolo."
         }
 
@@ -112,7 +137,7 @@ object HinglishAssistantBrain {
         }
 
         // Motivation / Tip / Bore
-        if (lower.contains("motivate") || lower.contains("motivation") || lower.contains("tip") || lower.contains("bore ho raha")) {
+        if (lower.contains("motivate") || lower.contains("motivation") || lower.contains("tip") || lower.contains("bore ho raha") || lower == "bored") {
             val t = tips[tipIndex % tips.size]
             tipIndex++
             return t
