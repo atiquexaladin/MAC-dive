@@ -125,6 +125,15 @@ private fun MacDiveApp(viewModel: MainViewModel) {
     val hfIsLive by viewModel.hfIsLive.collectAsStateWithLifecycle()
     val hfLoading by viewModel.hfLoading.collectAsStateWithLifecycle()
     val hfError by viewModel.hfError.collectAsStateWithLifecycle()
+    val installedModels by viewModel.installedModels.collectAsStateWithLifecycle()
+    val freeStorageLabel by viewModel.freeStorageLabel.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val isImportingModel by viewModel.isImportingModel.collectAsStateWithLifecycle()
+    val modelStatusMessage by viewModel.modelStatusMessage.collectAsStateWithLifecycle()
+    val selectedRepoForFiles by viewModel.selectedRepoForFiles.collectAsStateWithLifecycle()
+    val repoFiles by viewModel.repoFiles.collectAsStateWithLifecycle()
+    val repoFilesLoading by viewModel.repoFilesLoading.collectAsStateWithLifecycle()
+    val llmStatus by viewModel.llmStatus.collectAsStateWithLifecycle()
 
     var micPermissionGranted by remember {
         mutableStateOf(
@@ -145,6 +154,14 @@ private fun MacDiveApp(viewModel: MainViewModel) {
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* handled gracefully */ }
+
+    val modelImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importLocalModel(uri)
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -236,6 +253,16 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         hfIsLive = hfIsLive,
                         hfLoading = hfLoading,
                         hfError = hfError,
+                        installedModels = installedModels,
+                        freeStorageLabel = freeStorageLabel,
+                        downloadProgress = downloadProgress,
+                        isImportingModel = isImportingModel,
+                        modelStatusMessage = modelStatusMessage,
+                        selectedRepoForFiles = selectedRepoForFiles,
+                        repoFiles = repoFiles,
+                        repoFilesLoading = repoFilesLoading,
+                        llmStatus = llmStatus,
+                        onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                         contentBottomPadding = contentBottomPadding,
@@ -272,6 +299,16 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         hfIsLive = hfIsLive,
                         hfLoading = hfLoading,
                         hfError = hfError,
+                        installedModels = installedModels,
+                        freeStorageLabel = freeStorageLabel,
+                        downloadProgress = downloadProgress,
+                        isImportingModel = isImportingModel,
+                        modelStatusMessage = modelStatusMessage,
+                        selectedRepoForFiles = selectedRepoForFiles,
+                        repoFiles = repoFiles,
+                        repoFilesLoading = repoFilesLoading,
+                        llmStatus = llmStatus,
+                        onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                         contentBottomPadding = contentBottomPadding,
@@ -309,6 +346,16 @@ private fun ScreenRouter(
     hfIsLive: Boolean,
     hfLoading: Boolean,
     hfError: String?,
+    installedModels: List<com.example.data.InstalledLocalModel>,
+    freeStorageLabel: String,
+    downloadProgress: com.example.data.DownloadProgress?,
+    isImportingModel: Boolean,
+    modelStatusMessage: String?,
+    selectedRepoForFiles: com.example.data.HfModelItem?,
+    repoFiles: List<com.example.data.HfRepoFile>,
+    repoFilesLoading: Boolean,
+    llmStatus: com.example.core.LocalLlmStatus,
+    onImportLocalModel: () -> Unit,
     onMicTap: () -> Unit,
     onRequestMic: () -> Unit,
     contentBottomPadding: PaddingValues,
@@ -360,16 +407,37 @@ private fun ScreenRouter(
             settings = settings,
             hardware = hardware,
             ttsReady = voiceState.ttsReady,
+            hindiTtsAvailable = voiceState.hindiTtsAvailable,
             accessibilityEnabled = accessibilityEnabled,
             hfQuery = hfQuery,
             hfModels = hfModels,
             hfIsLive = hfIsLive,
             hfLoading = hfLoading,
             hfError = hfError,
+            installedModels = installedModels,
+            llmStatus = llmStatus,
+            freeStorageLabel = freeStorageLabel,
+            downloadProgress = downloadProgress,
+            isImportingModel = isImportingModel,
+            modelStatusMessage = modelStatusMessage,
+            selectedRepoForFiles = selectedRepoForFiles,
+            repoFiles = repoFiles,
+            repoFilesLoading = repoFilesLoading,
             onSelectEngine = viewModel::setActiveEngine,
             onHfQueryChange = viewModel::updateHfQuery,
             onSearchHf = viewModel::searchHuggingFace,
             onOpenHfModel = viewModel::openHuggingFaceModel,
+            onImportLocalModel = onImportLocalModel,
+            onOpenRepoFiles = viewModel::openRepoFiles,
+            onDismissRepoFiles = viewModel::dismissRepoFiles,
+            onDownloadRepoFile = viewModel::downloadRepoFile,
+            onCancelDownload = viewModel::cancelDownload,
+            onSelectLocalModel = viewModel::selectActiveLocalModel,
+            onLoadLocalModel = viewModel::loadLocalModel,
+            onUnloadLocalModel = viewModel::unloadLocalModel,
+            onDeleteLocalModel = viewModel::deleteLocalModel,
+            onClearModelStatus = viewModel::clearModelStatusMessage,
+            onInstallHindiVoice = viewModel::openHindiVoicePackInstaller,
             onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },
             onOpenOverlaySettings = { viewModel.deviceController.openSettingsScreen("OVERLAY") },
             bottomPadding = contentBottomPadding,
@@ -395,6 +463,7 @@ private fun ScreenRouter(
             settings = settings,
             hardware = hardware,
             micPermissionGranted = micPermissionGranted,
+            hindiTtsAvailable = voiceState.hindiTtsAvailable,
             accessibilityEnabled = accessibilityEnabled,
             onSelectLanguage = viewModel::setVoiceLanguage,
             onToggleTts = viewModel::setTtsEnabled,
@@ -402,6 +471,7 @@ private fun ScreenRouter(
             onToggleContinuousListening = viewModel::setContinuousListeningEnabled,
             onSpeechRateChange = viewModel::setSpeechRate,
             onTestVoice = viewModel::testTtsVoice,
+            onInstallHindiVoice = viewModel::openHindiVoicePackInstaller,
             onRequestMicPermission = onRequestMic,
             onOpenOverlaySettings = { viewModel.deviceController.openSettingsScreen("OVERLAY") },
             onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },

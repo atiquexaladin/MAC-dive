@@ -3,6 +3,7 @@ package com.example.service
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -18,17 +19,27 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
  * Fully isolated (taskAffinity="", singleInstance, translucent) voice capture trigger.
  * Never brings MACdive's main screen to the foreground — the user stays 100% inside
  * YouTube, WhatsApp, Instagram, Chrome, or whichever app is currently open.
+ *
+ * Automatically falls back from on-device SpeechRecognizer to standard Google Speech
+ * Services on ERROR_LANGUAGE_UNAVAILABLE (13) / ERROR_LANGUAGE_NOT_SUPPORTED (12) so
+ * Hinglish & Hindi work smoothly even without offline language packs downloaded.
  */
 class VoiceCaptureActivity : ComponentActivity() {
 
     private var recognizer: SpeechRecognizer? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var silentStreak = 0
+    private var currentLocaleTag = "en-IN"
+    private var usingOnDevice = false
+    private var triedStandardFallback = false
+    private var triedLocaleFallback = false
+    private var closing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,9 +55,10 @@ class VoiceCaptureActivity : ComponentActivity() {
             return
         }
 
-        val onDevice = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+        val hasStandard = SpeechRecognizer.isRecognitionAvailable(this)
+        val hasOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)
-        if (!SpeechRecognizer.isRecognitionAvailable(this) && !onDevice) {
+        if (!hasStandard && !hasOnDevice) {
             CursorAgentBus.emit(CursorAgentEvent.HudStatus("Speech service missing"))
             closeSilently()
             return
@@ -54,23 +66,33 @@ class VoiceCaptureActivity : ComponentActivity() {
 
         scope.launch {
             val lang = SettingsRepository(applicationContext).settingsFlow.first().voiceLanguage
-            startCapture(lang.localeTag, onDevice)
+            currentLocaleTag = lang.localeTag
+            // Prefer standard Speech Services for best Hinglish/Hindi accuracy unless standard is absent
+            val preferOnDevice = !hasStandard && hasOnDevice
+            startCapture(currentLocaleTag, preferOnDevice)
         }
     }
 
     private fun startCapture(localeTag: String, onDevice: Boolean) {
-        CursorAgentBus.emit(CursorAgentEvent.HudStatus("Listening…", isListening = true))
+        if (closing) return
+        destroyRecognizer()
+        usingOnDevice = onDevice
+        CursorAgentBus.emit(CursorAgentEvent.HudStatus("Sun raha hoon…", isListening = true))
         try {
-            val created = if (onDevice && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            val created = if (onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(this) }
-                    .getOrElse { SpeechRecognizer.createSpeechRecognizer(this) }
+                    .getOrElse {
+                        triedStandardFallback = true
+                        usingOnDevice = false
+                        SpeechRecognizer.createSpeechRecognizer(this)
+                    }
             } else {
                 SpeechRecognizer.createSpeechRecognizer(this)
             }
             recognizer = created.apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
-                        CursorAgentBus.emit(CursorAgentEvent.HudStatus("Sun raha hoon…", isListening = true))
+                        CursorAgentBus.emit(CursorAgentEvent.HudStatus("Boliye…", isListening = true))
                     }
 
                     override fun onBeginningOfSpeech() = Unit
@@ -81,6 +103,27 @@ class VoiceCaptureActivity : ComponentActivity() {
                     }
 
                     override fun onError(error: Int) {
+                        // Error 13 = ERROR_LANGUAGE_UNAVAILABLE, 12 = ERROR_LANGUAGE_NOT_SUPPORTED
+                        // Error 11 = SERVER_DISCONNECTED, 14 = CANNOT_CHECK_SUPPORT
+                        val isLangOrPackIssue = error == 13 || error == 12 || error == 14 || error == 11
+                        if (isLangOrPackIssue && usingOnDevice && !triedStandardFallback) {
+                            triedStandardFallback = true
+                            startCapture(localeTag, onDevice = false)
+                            return
+                        }
+                        if ((error == 13 || error == 12) && !triedLocaleFallback) {
+                            triedLocaleFallback = true
+                            val altLocale = when {
+                                localeTag.startsWith("hi", ignoreCase = true) -> "en-IN"
+                                localeTag.equals("en-IN", ignoreCase = true) -> Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+                                else -> "en-US"
+                            }
+                            if (!altLocale.equals(localeTag, ignoreCase = true)) {
+                                startCapture(altLocale, onDevice = false)
+                                return
+                            }
+                        }
+
                         val isSilent = error == SpeechRecognizer.ERROR_NO_MATCH ||
                             error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                         val svcIntent = Intent(this@VoiceCaptureActivity, FloatingOrbService::class.java).apply {
@@ -90,8 +133,12 @@ class VoiceCaptureActivity : ComponentActivity() {
                         }
                         runCatching { startService(svcIntent) }
                         val msg = when (error) {
-                            SpeechRecognizer.ERROR_NO_MATCH -> "Sun nahi paya — tap karein"
+                            SpeechRecognizer.ERROR_NO_MATCH -> "Sun nahi paya"
                             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Awaz nahi aayi"
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Net check karein"
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Mic busy — retry"
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Mic permission dein"
+                            12, 13 -> "Voice pack Settings se lagayein"
                             else -> "Mic ready"
                         }
                         CursorAgentBus.emit(CursorAgentEvent.HudStatus(msg, isListening = false))
@@ -130,16 +177,30 @@ class VoiceCaptureActivity : ComponentActivity() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
             }
             recognizer?.startListening(intent)
         } catch (_: Exception) {
-            CursorAgentBus.emit(CursorAgentEvent.HudStatus("Mic unavailable", isListening = false))
-            closeSilently()
+            if (onDevice && !triedStandardFallback) {
+                triedStandardFallback = true
+                startCapture(localeTag, onDevice = false)
+            } else {
+                CursorAgentBus.emit(CursorAgentEvent.HudStatus("Mic unavailable", isListening = false))
+                closeSilently()
+            }
         }
     }
 
+    private fun destroyRecognizer() {
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+    }
+
     private fun closeSilently() {
+        if (closing) return
+        closing = true
+        destroyRecognizer()
         runCatching { finishAndRemoveTask() }
         if (!isFinishing) finish()
         @Suppress("DEPRECATION")
@@ -149,8 +210,7 @@ class VoiceCaptureActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         scope.cancel()
-        runCatching { recognizer?.destroy() }
-        recognizer = null
+        destroyRecognizer()
     }
 
     companion object {

@@ -65,6 +65,7 @@ fun SettingsScreen(
     settings: MacDiveSettings,
     hardware: DeviceHardwareSnapshot,
     micPermissionGranted: Boolean,
+    hindiTtsAvailable: Boolean,
     accessibilityEnabled: Boolean,
     onSelectLanguage: (VoiceLanguage) -> Unit,
     onToggleTts: (Boolean) -> Unit,
@@ -72,6 +73,7 @@ fun SettingsScreen(
     onToggleContinuousListening: (Boolean) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onTestVoice: () -> Unit,
+    onInstallHindiVoice: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -180,6 +182,11 @@ fun SettingsScreen(
                         ) {
                             Text("Test Spoken Voice", fontWeight = FontWeight.Bold)
                         }
+                        PermissionRow(
+                            title = "Hindi / Hinglish voice pack (hi-IN)",
+                            granted = hindiTtsAvailable,
+                            onAction = onInstallHindiVoice,
+                        )
                     }
                 }
             }

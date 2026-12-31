@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,15 +30,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,7 +61,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.DeviceHardwareSnapshot
+import com.example.core.LocalLlmStatus
+import com.example.data.DownloadProgress
 import com.example.data.HfModelItem
+import com.example.data.HfRepoFile
+import com.example.data.InstalledLocalModel
 import com.example.data.local.MacDiveSettings
 import com.example.data.local.ParserEngine
 import com.example.ui.components.MacDiveSurfaceCard
@@ -63,6 +79,7 @@ import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldGuard
 import com.example.ui.theme.EmeraldLight
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.RoseAlert
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
@@ -76,20 +93,140 @@ fun ModelsScreen(
     settings: MacDiveSettings,
     hardware: DeviceHardwareSnapshot,
     ttsReady: Boolean,
+    hindiTtsAvailable: Boolean,
     accessibilityEnabled: Boolean,
     hfQuery: String,
     hfModels: List<HfModelItem>,
     hfIsLive: Boolean,
     hfLoading: Boolean,
     hfError: String?,
+    installedModels: List<InstalledLocalModel>,
+    llmStatus: LocalLlmStatus,
+    freeStorageLabel: String,
+    downloadProgress: DownloadProgress?,
+    isImportingModel: Boolean,
+    modelStatusMessage: String?,
+    selectedRepoForFiles: HfModelItem?,
+    repoFiles: List<HfRepoFile>,
+    repoFilesLoading: Boolean,
     onSelectEngine: (ParserEngine) -> Unit,
     onHfQueryChange: (String) -> Unit,
     onSearchHf: (String) -> Unit,
     onOpenHfModel: (String) -> Unit,
+    onImportLocalModel: () -> Unit,
+    onOpenRepoFiles: (HfModelItem) -> Unit,
+    onDismissRepoFiles: () -> Unit,
+    onDownloadRepoFile: (String, HfRepoFile) -> Unit,
+    onCancelDownload: () -> Unit,
+    onSelectLocalModel: (String) -> Unit,
+    onLoadLocalModel: (InstalledLocalModel) -> Unit,
+    onUnloadLocalModel: () -> Unit,
+    onDeleteLocalModel: (InstalledLocalModel) -> Unit,
+    onClearModelStatus: () -> Unit,
+    onInstallHindiVoice: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     bottomPadding: PaddingValues,
 ) {
+    if (selectedRepoForFiles != null) {
+        AlertDialog(
+            onDismissRequest = onDismissRepoFiles,
+            containerColor = SurfaceElevated,
+            title = {
+                Column {
+                    Text(
+                        text = selectedRepoForFiles.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Pick a .gguf file to download locally",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                }
+            },
+            text = {
+                if (repoFilesLoading) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), color = CyanPrimary, strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.size(10.dp))
+                        Text("Fetching files from Hugging Face…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                } else if (repoFiles.isEmpty()) {
+                    Text(
+                        "No direct .gguf files found in this repository. Try opening it on Hugging Face or importing manually.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(items = repoFiles, key = { it.fileName }) { file ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onDownloadRepoFile(selectedRepoForFiles.id, file) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = SurfaceCard,
+                                border = BorderStroke(1.dp, BorderSubtle),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = file.fileName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${file.formattedSize} • ${file.quantHint}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextMuted,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.size(8.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudDownload,
+                                        contentDescription = "Download ${file.fileName}",
+                                        tint = CyanPrimary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onOpenHfModel(selectedRepoForFiles.id) }) {
+                    Text("Open Web", color = CyanBright)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissRepoFiles) {
+                    Text("Close", color = TextSecondary)
+                }
+            },
+        )
+    }
+
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
@@ -110,6 +247,257 @@ fun ModelsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = CyanBright,
                     )
+                }
+            }
+
+            if (!modelStatusMessage.isNullOrBlank()) {
+                item(key = "status_banner") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = CyanContainer,
+                        border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.5f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = modelStatusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CyanBright,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = onClearModelStatus) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = CyanBright, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (downloadProgress != null) {
+                item(key = "download_progress") {
+                    MacDiveSurfaceCard(borderColor = CyanPrimary.copy(alpha = 0.65f)) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Downloading ${downloadProgress.fileName}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = downloadProgress.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CyanBright,
+                                    )
+                                }
+                                TextButton(onClick = onCancelDownload) {
+                                    Text("Cancel", color = RoseAlert)
+                                }
+                            }
+                            if (downloadProgress.percent >= 0) {
+                                LinearProgressIndicator(
+                                    progress = { downloadProgress.percent / 100f },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                                    color = CyanPrimary,
+                                    trackColor = SurfaceElevated,
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                                    color = CyanPrimary,
+                                    trackColor = SurfaceElevated,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "local_library") {
+                MacDiveSurfaceCard(borderColor = if (installedModels.isNotEmpty()) EmeraldGuard.copy(alpha = 0.45f) else BorderSubtle) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                                Text("Local GGUF Library", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            }
+                            if (freeStorageLabel.isNotBlank()) {
+                                StatusPillBadge("$freeStorageLabel free", EmeraldLight)
+                            }
+                        }
+
+                        Text(
+                            "Powered by offline llama.cpp — UNLIMITED forever, zero daily quota, zero internet needed after downloading any Hinglish-ready .gguf model (try Qwen2.5 0.5B / 1.5B or Llama 3.2 1B).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                        )
+
+                        // Live llama.cpp runtime status pill
+                        val (llmLabel, llmColor) = when (llmStatus) {
+                            is LocalLlmStatus.Ready -> "ACTIVE: ${llmStatus.modelName}" to EmeraldLight
+                            is LocalLlmStatus.Loading -> "Loading ${llmStatus.modelName}…" to CyanBright
+                            is LocalLlmStatus.Generating -> "Thinking (${llmStatus.modelName})…" to CyanBright
+                            is LocalLlmStatus.Error -> llmStatus.message to RoseAlert
+                            LocalLlmStatus.Idle -> "Engine idle — tap Load AI on a .gguf model below" to TextSecondary
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = SurfaceElevated,
+                            border = BorderStroke(1.dp, llmColor.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = llmLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = llmColor,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (llmStatus is LocalLlmStatus.Ready || llmStatus is LocalLlmStatus.Generating) {
+                                    TextButton(onClick = onUnloadLocalModel) {
+                                        Text("Unload", color = RoseAlert)
+                                    }
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = onImportLocalModel,
+                            enabled = !isImportingModel,
+                            colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary, contentColor = ObsidianBg),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("import_local_model_button"),
+                        ) {
+                            if (isImportingModel) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = ObsidianBg, strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text("Importing…", fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text("Import .gguf / .bin File", fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        if (installedModels.isNotEmpty()) {
+                            installedModels.forEach { model ->
+                                val isLoaded = llmStatus is LocalLlmStatus.Ready && llmStatus.modelPath == model.path
+                                val isLoadingThis = llmStatus is LocalLlmStatus.Loading && llmStatus.modelName == model.shortName
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isLoaded) EmeraldGuard.copy(alpha = 0.14f) else SurfaceElevated,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isLoaded) EmeraldGuard.copy(alpha = 0.55f) else BorderSubtle,
+                                    ),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = model.shortName,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(model.formattedSize, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                                    if (model.isGgufVerified) {
+                                                        Text("• GGUF OK", style = MaterialTheme.typography.labelSmall, color = EmeraldLight)
+                                                    }
+                                                }
+                                            }
+                                            IconButton(onClick = { onDeleteLocalModel(model) }) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Delete ${model.fileName}",
+                                                    tint = RoseAlert,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (isLoaded) onUnloadLocalModel() else onLoadLocalModel(model)
+                                            },
+                                            enabled = !isLoadingThis,
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isLoaded) EmeraldGuard else CyanContainer,
+                                                contentColor = if (isLoaded) ObsidianBg else CyanBright,
+                                            ),
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                        ) {
+                                            if (isLoadingThis) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = CyanBright, strokeWidth = 2.dp)
+                                                Spacer(modifier = Modifier.size(8.dp))
+                                                Text("Loading…")
+                                            } else {
+                                                Text(
+                                                    text = if (isLoaded) "Active • Tap to Unload" else "Load AI (Unlimited Offline)",
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                "No .gguf models downloaded yet — scroll down to Hugging Face GGUF Hub & download Qwen2.5 0.5B or 1.5B!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -134,19 +522,15 @@ fun ModelsScreen(
                             ok = hardware.totalRamGb >= 3f,
                         )
                         DiagnosticRow(
-                            label = "Launchable Apps Indexed",
-                            value = "${hardware.installedAppCount} apps",
-                            ok = hardware.installedAppCount > 0,
-                        )
-                        DiagnosticRow(
-                            label = "Speech Recognizer",
-                            value = if (hardware.speechAvailable) "Available" else "Missing",
-                            ok = hardware.speechAvailable,
+                            label = "Hindi Voice (hi-IN TTS)",
+                            value = if (hindiTtsAvailable) "Installed" else "Tap to install",
+                            ok = hindiTtsAvailable,
+                            onClick = onInstallHindiVoice,
                         )
                         DiagnosticRow(
                             label = "On-Device Speech AI",
-                            value = if (hardware.onDeviceSpeechAvailable) "Active (Offline)" else "Cloud Fallback",
-                            ok = hardware.onDeviceSpeechAvailable,
+                            value = if (hardware.onDeviceSpeechAvailable) "Ready (Hybrid)" else "Standard Voice",
+                            ok = hardware.speechAvailable,
                         )
                         DiagnosticRow(
                             label = "Gemini Nano / AICore",
@@ -261,7 +645,7 @@ fun ModelsScreen(
                         )
                     }
                     Text(
-                        "Search real GGUF models & check RAM fit. Tap any card to open on huggingface.co. Runtime local LLM binaries are not downloaded inside the app.",
+                        "Search Hugging Face GGUF repos, tap Download to pick a quant file (.gguf) directly onto your phone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                     )
@@ -356,14 +740,13 @@ fun ModelsScreen(
             items(items = hfModels, key = { it.id }) { model ->
                 val compatible = hardware.totalRamGb == 0f || hardware.totalRamGb >= model.minRamGb
                 MacDiveSurfaceCard(
-                    onClick = { onOpenHfModel(model.id) },
                     modifier = Modifier.testTag("hf_model_${model.name}"),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -394,39 +777,52 @@ fun ModelsScreen(
                         }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (model.downloads > 0L) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = CyanBright, modifier = Modifier.size(14.dp))
-                                        Text(model.formattedDownloads, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                    }
-                                }
-                                if (model.likes > 0) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.FavoriteBorder, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
-                                        Text("${model.likes}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                    }
+                            if (model.downloads > 0L) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = CyanBright, modifier = Modifier.size(14.dp))
+                                    Text(model.formattedDownloads, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                                 }
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            if (model.likes > 0) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.FavoriteBorder, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+                                    Text("${model.likes}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = { onOpenRepoFiles(model) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary, contentColor = ObsidianBg),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
-                                Text("Open Hub", style = MaterialTheme.typography.labelSmall, color = CyanBright)
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open Hugging Face model page", tint = CyanBright, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text("Download", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenHfModel(model.id) },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, BorderStrong),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open Hugging Face page", tint = CyanBright, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text("Web", color = CyanBright)
                             }
                         }
                     }

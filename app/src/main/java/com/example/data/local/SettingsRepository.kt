@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.map
 private val Context.macDiveDataStore: DataStore<Preferences> by preferencesDataStore(name = "macdive_settings")
 
 enum class VoiceLanguage(val id: String, val label: String, val localeTag: String, val ttsTag: String) {
-    AUTO_HINGLISH("AUTO_HINGLISH", "Auto Hinglish (IN)", "en-IN", "en-IN"),
+    AUTO_HINGLISH("AUTO_HINGLISH", "Hinglish (Auto)", "en-IN", "hi-IN"),
     HINDI("HINDI", "हिन्दी (Hindi)", "hi-IN", "hi-IN"),
     ENGLISH_IN("ENGLISH_IN", "English (IN)", "en-IN", "en-IN"),
     ENGLISH_US("ENGLISH_US", "English (US)", "en-US", "en-US");
@@ -74,6 +74,7 @@ data class MacDiveSettings(
     val confirmRiskyActions: Boolean = true,
     val cursorBubbleEnabled: Boolean = true,
     val continuousListeningEnabled: Boolean = true,
+    val activeLocalModelPath: String = "",
 )
 
 class SettingsRepository(private val context: Context) {
@@ -89,6 +90,7 @@ class SettingsRepository(private val context: Context) {
         val CONFIRM_RISKY = booleanPreferencesKey("confirm_risky_actions")
         val CURSOR_BUBBLE = booleanPreferencesKey("cursor_bubble_enabled")
         val CONTINUOUS_LISTENING = booleanPreferencesKey("continuous_listening_enabled")
+        val ACTIVE_LOCAL_MODEL = stringPreferencesKey("active_local_model_path")
     }
 
     val settingsFlow: Flow<MacDiveSettings> = context.macDiveDataStore.data.map { prefs ->
@@ -104,6 +106,7 @@ class SettingsRepository(private val context: Context) {
             confirmRiskyActions = prefs[Keys.CONFIRM_RISKY] ?: true,
             cursorBubbleEnabled = prefs[Keys.CURSOR_BUBBLE] ?: true,
             continuousListeningEnabled = prefs[Keys.CONTINUOUS_LISTENING] ?: true,
+            activeLocalModelPath = prefs[Keys.ACTIVE_LOCAL_MODEL].orEmpty(),
         )
     }
 
@@ -149,5 +152,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setContinuousListeningEnabled(enabled: Boolean) {
         context.macDiveDataStore.edit { it[Keys.CONTINUOUS_LISTENING] = enabled }
+    }
+
+    suspend fun setActiveLocalModelPath(path: String) {
+        context.macDiveDataStore.edit { it[Keys.ACTIVE_LOCAL_MODEL] = path }
     }
 }

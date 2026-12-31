@@ -12,11 +12,17 @@ import com.example.core.DeviceController
 import com.example.core.DeviceHardwareSnapshot
 import com.example.core.GuardRuntimeState
 import com.example.core.HinglishAssistantBrain
+import com.example.core.LocalLlmEngine
+import com.example.core.LocalLlmStatus
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
 import kotlinx.coroutines.delay
+import com.example.data.DownloadProgress
 import com.example.data.HfModelItem
+import com.example.data.HfRepoFile
 import com.example.data.HuggingFaceRepository
+import com.example.data.InstalledLocalModel
+import com.example.data.LocalModelManager
 import com.example.data.MacDiveRepository
 import com.example.data.local.CommandLogEntity
 import com.example.data.local.MacDiveDatabase
@@ -59,7 +65,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = MacDiveRepository(MacDiveDatabase.getInstance(appContext))
     private val settingsRepository = SettingsRepository(appContext)
     private val huggingFaceRepository = HuggingFaceRepository()
+    private val localModelManager = LocalModelManager(appContext)
     val deviceController = DeviceController(appContext)
+    @Volatile private var cancelDownloadFlag = false
 
     private val voiceManager = VoiceManager(appContext) { spokenText ->
         executeCommand(spokenText)
@@ -88,6 +96,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hfError = MutableStateFlow<String?>(null)
     val hfError: StateFlow<String?> = _hfError.asStateFlow()
+
+    private val _installedModels = MutableStateFlow<List<InstalledLocalModel>>(emptyList())
+    val installedModels: StateFlow<List<InstalledLocalModel>> = _installedModels.asStateFlow()
+
+    private val _freeStorageLabel = MutableStateFlow("")
+    val freeStorageLabel: StateFlow<String> = _freeStorageLabel.asStateFlow()
+
+    private val _downloadProgress = MutableStateFlow<DownloadProgress?>(null)
+    val downloadProgress: StateFlow<DownloadProgress?> = _downloadProgress.asStateFlow()
+
+    private val _isImportingModel = MutableStateFlow(false)
+    val isImportingModel: StateFlow<Boolean> = _isImportingModel.asStateFlow()
+
+    private val _modelStatusMessage = MutableStateFlow<String?>(null)
+    val modelStatusMessage: StateFlow<String?> = _modelStatusMessage.asStateFlow()
+
+    private val _selectedRepoForFiles = MutableStateFlow<HfModelItem?>(null)
+    val selectedRepoForFiles: StateFlow<HfModelItem?> = _selectedRepoForFiles.asStateFlow()
+
+    private val _repoFiles = MutableStateFlow<List<HfRepoFile>>(emptyList())
+    val repoFiles: StateFlow<List<HfRepoFile>> = _repoFiles.asStateFlow()
+
+    private val _repoFilesLoading = MutableStateFlow(false)
+    val repoFilesLoading: StateFlow<Boolean> = _repoFilesLoading.asStateFlow()
 
     private val _pendingConfirmation = MutableStateFlow<PendingConfirmation?>(null)
     val pendingConfirmation: StateFlow<PendingConfirmation?> = _pendingConfirmation.asStateFlow()
@@ -126,6 +158,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val voiceState: StateFlow<VoiceUiState> = voiceManager.state
     val activeProtectedPackage: StateFlow<String?> = GuardRuntimeState.activeProtectedPackage
     val orbRunning: StateFlow<Boolean> = GuardRuntimeState.orbServiceRunning
+    val llmStatus: StateFlow<LocalLlmStatus> = LocalLlmEngine.status
 
     init {
         deviceController.startMonitoring()
@@ -157,8 +190,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (tab == MacDiveTab.MODELS || tab == MacDiveTab.PRIVACY || tab == MacDiveTab.SETTINGS) {
             refreshSystemState()
         }
-        if (tab == MacDiveTab.MODELS && _hfModels.value.isEmpty() && !_hfLoading.value) {
-            searchHuggingFace(_hfQuery.value)
+        if (tab == MacDiveTab.MODELS) {
+            refreshInstalledModels()
+            if (_hfModels.value.isEmpty() && !_hfLoading.value) {
+                searchHuggingFace(_hfQuery.value)
+            }
         }
     }
 
@@ -372,14 +408,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     engine = s.activeEngine,
                     batteryPercent = deviceController.snapshot.value.batteryPercent,
                 )
-                label = if (conv != null) s.activeEngine.shortLabel.uppercase(Locale.ROOT) else "TIP"
-                conv ?: "Ye samajh nahi aaya — try karo: \"YouTube kholo aur funny cats search karo\", \"click Search\", \"scroll down\", \"25 + 48\", ya \"screen pe kya hai\"."
+                if (conv != null) {
+                    label = s.activeEngine.shortLabel.uppercase(Locale.ROOT)
+                    conv
+                } else if (LocalLlmEngine.isReady) {
+                    val llmRes = LocalLlmEngine.generateHinglishReply(
+                        userText = parsed.raw,
+                        language = s.voiceLanguage,
+                    )
+                    llmRes.getOrElse { err ->
+                        label = "LOCAL AI"
+                        return@handleParsedCommand repository.addLog(
+                            "Local AI error: ${err.localizedMessage ?: "failed"}",
+                            isUser = false,
+                            isBlocked = false,
+                            actionLabel = label,
+                        )
+                    }.let { aiReply ->
+                        val tokLabel = if (aiReply.tokensPerSecond > 0f) {
+                            "LOCAL AI • %.1f tok/s".format(aiReply.tokensPerSecond)
+                        } else {
+                            "LOCAL AI"
+                        }
+                        label = tokLabel
+                        val cmd = aiReply.action
+                        if (cmd != null && (!s.bankingGuardEnabled || !PrivacyRedactor.isRiskyBankingCommand(parsed.raw))) {
+                            val actionMsg = executeQuickFollowUpAction(cmd)
+                            if (aiReply.text.isNotBlank()) aiReply.text else actionMsg
+                        } else {
+                            aiReply.text
+                        }
+                    }
+                } else {
+                    label = "TIP"
+                    "Ye samajh nahi aaya — try karo: \"YouTube khol de\", \"skip ad\", \"thoda neeche\", \"screen pe kya hai\", ya Models tab mein koi .gguf model Load karke unlimited offline Hinglish AI chalu karo."
+                }
             }
         }
 
         val safeReply = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(reply) else reply
         repository.addLog(safeReply, isUser = false, isBlocked = blocked, actionLabel = label)
         voiceManager.speak(safeReply, s.voiceLanguage, s.speechRate, s.ttsEnabled)
+    }
+
+    private fun executeQuickFollowUpAction(cmd: ParsedCommand): String {
+        return when (cmd) {
+            is ParsedCommand.OpenApp -> deviceController.launchAppByName(cmd.appName)
+            is ParsedCommand.ClickScreen -> deviceController.clickScreenText(cmd.target)
+            is ParsedCommand.TypeOnScreen -> deviceController.typeOnScreen(cmd.text, cmd.submit)
+            is ParsedCommand.ScrollScreen -> deviceController.scrollScreen(cmd.direction)
+            is ParsedCommand.AccessibilityGlobal -> deviceController.performAccessibilityAction(cmd.action)
+            is ParsedCommand.ReadScreen -> deviceController.readScreen()
+            else -> ""
+        }
     }
 
     fun confirmPendingAction() {
@@ -588,6 +669,164 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             appContext.startActivity(intent)
         }.onFailure {
             _uiBanner.value = "Could not open browser for $repoId."
+        }
+    }
+
+    fun refreshInstalledModels() {
+        viewModelScope.launch {
+            _installedModels.value = localModelManager.listInstalledModels()
+            _freeStorageLabel.value = LocalModelManager.formatBytes(localModelManager.getFreeStorageBytes())
+        }
+    }
+
+    fun clearModelStatusMessage() {
+        _modelStatusMessage.value = null
+    }
+
+    fun importLocalModel(uri: Uri) {
+        if (_isImportingModel.value) return
+        viewModelScope.launch {
+            _isImportingModel.value = true
+            _modelStatusMessage.value = "Importing model file…"
+            val res = localModelManager.importFromUri(uri) { copied, total ->
+                val text = if (total > 0L) {
+                    "Importing ${LocalModelManager.formatBytes(copied)} / ${LocalModelManager.formatBytes(total)}…"
+                } else {
+                    "Importing ${LocalModelManager.formatBytes(copied)}…"
+                }
+                _modelStatusMessage.value = text
+            }
+            res.onSuccess { model ->
+                settingsRepository.setActiveLocalModelPath(model.path)
+                _modelStatusMessage.value = "Imported ${model.fileName} (${model.formattedSize})."
+                refreshInstalledModels()
+            }.onFailure { err ->
+                _modelStatusMessage.value = err.localizedMessage ?: "Model import fail ho gaya."
+            }
+            _isImportingModel.value = false
+        }
+    }
+
+    fun openRepoFiles(model: HfModelItem) {
+        _selectedRepoForFiles.value = model
+        _repoFiles.value = emptyList()
+        _repoFilesLoading.value = true
+        viewModelScope.launch {
+            val res = huggingFaceRepository.listRepoGgufFiles(model.id)
+            res.onSuccess { list ->
+                _repoFiles.value = list
+                if (list.isEmpty()) {
+                    _modelStatusMessage.value = "Is repo mein direct .gguf file nahi mili."
+                }
+            }.onFailure { err ->
+                _modelStatusMessage.value = "Files load nahi hui: ${err.localizedMessage ?: "network error"}"
+            }
+            _repoFilesLoading.value = false
+        }
+    }
+
+    fun dismissRepoFiles() {
+        _selectedRepoForFiles.value = null
+        _repoFiles.value = emptyList()
+        _repoFilesLoading.value = false
+    }
+
+    fun downloadRepoFile(repoId: String, file: HfRepoFile) {
+        if (_downloadProgress.value != null) {
+            _modelStatusMessage.value = "Ek download pehle se chal raha hai."
+            return
+        }
+        dismissRepoFiles()
+        cancelDownloadFlag = false
+        viewModelScope.launch {
+            _downloadProgress.value = DownloadProgress(repoId, file.fileName, 0L, file.sizeBytes)
+            _modelStatusMessage.value = "Downloading ${file.fileName}…"
+            val res = localModelManager.downloadFromHuggingFace(
+                repoId = repoId,
+                fileName = file.fileName,
+                expectedBytes = file.sizeBytes,
+                onProgress = { prog -> _downloadProgress.value = prog },
+                isCancelled = { cancelDownloadFlag },
+            )
+            _downloadProgress.value = null
+            res.onSuccess { model ->
+                settingsRepository.setActiveLocalModelPath(model.path)
+                _modelStatusMessage.value = "Downloaded ${model.fileName} (${model.formattedSize})."
+                refreshInstalledModels()
+            }.onFailure { err ->
+                _modelStatusMessage.value = err.localizedMessage ?: "Download fail ho gaya."
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        cancelDownloadFlag = true
+        _modelStatusMessage.value = "Download cancel ho raha hai…"
+    }
+
+    fun selectActiveLocalModel(path: String) {
+        viewModelScope.launch {
+            settingsRepository.setActiveLocalModelPath(path)
+            val model = _installedModels.value.firstOrNull { it.path == path }
+            if (model != null) {
+                loadLocalModel(model)
+            }
+        }
+    }
+
+    fun loadLocalModel(model: InstalledLocalModel) {
+        viewModelScope.launch {
+            settingsRepository.setActiveLocalModelPath(model.path)
+            _modelStatusMessage.value = "Loading ${model.shortName} into RAM…"
+            val res = LocalLlmEngine.loadModel(model.path, model.shortName)
+            res.onSuccess { msg ->
+                _modelStatusMessage.value = msg
+            }.onFailure { err ->
+                _modelStatusMessage.value = err.localizedMessage ?: "Model load failed."
+            }
+        }
+    }
+
+    fun unloadLocalModel() {
+        viewModelScope.launch {
+            LocalLlmEngine.unloadModel()
+            _modelStatusMessage.value = "Local AI unloaded — RAM freed."
+        }
+    }
+
+    fun deleteLocalModel(model: InstalledLocalModel) {
+        viewModelScope.launch {
+            if (LocalLlmEngine.activeModelPath == model.path) {
+                LocalLlmEngine.unloadModel()
+            }
+            val ok = localModelManager.deleteModel(model.path)
+            if (ok) {
+                if (settings.value.activeLocalModelPath == model.path) {
+                    settingsRepository.setActiveLocalModelPath("")
+                }
+                _modelStatusMessage.value = "Deleted ${model.fileName}."
+                refreshInstalledModels()
+            } else {
+                _modelStatusMessage.value = "Could not delete ${model.fileName}."
+            }
+        }
+    }
+
+    fun openHindiVoicePackInstaller() {
+        runCatching {
+            val intent = Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+        }.onFailure {
+            runCatching {
+                val fallback = Intent("com.android.settings.TTS_SETTINGS").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appContext.startActivity(fallback)
+            }.onFailure {
+                _uiBanner.value = "Phone Settings → Language → Text-to-Speech se Hindi voice install karein."
+            }
         }
     }
 

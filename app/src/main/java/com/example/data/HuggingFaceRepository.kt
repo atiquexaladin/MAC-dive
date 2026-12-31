@@ -3,10 +3,36 @@ package com.example.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+
+data class HfRepoFile(
+    val fileName: String,
+    val sizeBytes: Long,
+) {
+    val formattedSize: String
+        get() = if (sizeBytes > 0L) LocalModelManager.formatBytes(sizeBytes) else "Unknown size"
+
+    val quantHint: String
+        get() {
+            val upper = fileName.uppercase(Locale.ROOT)
+            return when {
+                upper.contains("Q4_K_M") -> "Recommended • 4-bit"
+                upper.contains("Q4_K_S") -> "Compact • 4-bit"
+                upper.contains("Q4_0") -> "Fast CPU • 4-bit"
+                upper.contains("Q3_K") -> "Tiny • 3-bit"
+                upper.contains("Q2_K") -> "Ultra tiny • 2-bit"
+                upper.contains("Q5_K") -> "High quality • 5-bit"
+                upper.contains("Q6_K") -> "Near FP16 • 6-bit"
+                upper.contains("Q8_0") -> "Sharp • 8-bit"
+                upper.contains("F16") || upper.contains("FP16") -> "Full • Heavy"
+                else -> "GGUF Quant"
+            }
+        }
+}
 
 data class HfModelItem(
     val id: String,
@@ -36,8 +62,8 @@ data class HuggingFaceSearchResult(
 )
 
 /**
- * Fetches live GGUF model metadata from the public Hugging Face Hub API.
- * Strictly read-only metadata discovery (never downloads executable binaries).
+ * Fetches live GGUF model metadata and downloadable file lists from the public Hugging Face Hub API.
+ * Strictly weight metadata/files (never downloads executable binaries).
  */
 class HuggingFaceRepository {
 
@@ -106,6 +132,42 @@ class HuggingFaceRepository {
                 isLive = false,
                 errorMessage = "Offline — showing curated Hugging Face list.",
             )
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    suspend fun listRepoGgufFiles(repoId: String): Result<List<HfRepoFile>> = withContext(Dispatchers.IO) {
+        val endpoint = "https://huggingface.co/api/models/${repoId.trim()}?blobs=true"
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "MACdive-Android/1.0")
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                return@withContext Result.failure(IllegalStateException("Hugging Face HTTP $code"))
+            }
+            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val json = JSONObject(body)
+            val siblings = json.optJSONArray("siblings") ?: JSONArray()
+            val files = ArrayList<HfRepoFile>()
+            for (i in 0 until siblings.length()) {
+                val item = siblings.optJSONObject(i) ?: continue
+                val fileName = item.optString("rfilename").trim()
+                if (!fileName.lowercase(Locale.ROOT).endsWith(".gguf")) continue
+                val size = item.optLong("size", 0L).takeIf { it > 0L }
+                    ?: item.optJSONObject("lfs")?.optLong("size", 0L)
+                    ?: 0L
+                files.add(HfRepoFile(fileName = fileName, sizeBytes = size))
+            }
+            Result.success(files.sortedBy { if (it.sizeBytes > 0L) it.sizeBytes else Long.MAX_VALUE })
+        } catch (e: Exception) {
+            Result.failure(e)
         } finally {
             connection?.disconnect()
         }

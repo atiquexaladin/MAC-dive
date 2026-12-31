@@ -43,11 +43,14 @@ import com.example.core.CursorAgentEvent
 import com.example.core.DeviceController
 import com.example.core.GuardRuntimeState
 import com.example.core.HinglishAssistantBrain
+import com.example.core.LocalLlmEngine
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
 import com.example.data.MacDiveRepository
 import com.example.data.local.MacDiveDatabase
 import com.example.data.local.SettingsRepository
+import com.example.data.local.VoiceLanguage
+import com.example.voice.VoiceManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -298,11 +301,36 @@ class FloatingOrbService : Service() {
                         stopRequested = true
                         runCatching { textToSpeech?.stop() }
                     }
-                    HinglishAssistantBrain.respondConversational(
+                    val conv = HinglishAssistantBrain.respondConversational(
                         raw = parsed.raw,
                         engine = s.activeEngine,
                         batteryPercent = deviceController.snapshot.value.batteryPercent,
-                    ) ?: "Thoda clearly bolo — jaise \"Search dabao\", \"thoda neeche\", \"likho hello\", ya \"YouTube khol\"."
+                    )
+                    if (conv != null) {
+                        conv
+                    } else if (LocalLlmEngine.isReady) {
+                        updateHud("Soch raha hoon…", isListening = false, isBlocked = false)
+                        val ai = LocalLlmEngine.generateHinglishReply(
+                            userText = parsed.raw,
+                            language = s.voiceLanguage,
+                        ).getOrNull()
+                        if (ai != null) {
+                            when (val cmd = ai.action) {
+                                is ParsedCommand.OpenApp -> deviceController.launchAppByName(cmd.appName)
+                                is ParsedCommand.ClickScreen -> deviceController.clickScreenText(cmd.target)
+                                is ParsedCommand.TypeOnScreen -> deviceController.typeOnScreen(cmd.text, cmd.submit)
+                                is ParsedCommand.ScrollScreen -> deviceController.scrollScreen(cmd.direction)
+                                is ParsedCommand.AccessibilityGlobal -> deviceController.performAccessibilityAction(cmd.action)
+                                is ParsedCommand.ReadScreen -> deviceController.readScreen()
+                                else -> Unit
+                            }
+                            ai.text
+                        } else {
+                            "Local AI samajh nahi paya — phir se bolna."
+                        }
+                    } else {
+                        "Thoda clearly bolo — jaise \"Search dabao\", \"thoda neeche\", ya Models mein .gguf Load karke unlimited AI chalu karo."
+                    }
                 }
             }
 
@@ -317,7 +345,7 @@ class FloatingOrbService : Service() {
 
             val isLast = idx == steps.lastIndex
             if (!isLast) {
-                speakOut(safeReply, s.voiceLanguage.ttsTag, s.speechRate, s.ttsEnabled)
+                speakOut(safeReply, s.voiceLanguage, s.speechRate, s.ttsEnabled)
                 delay(if (parsed is ParsedCommand.OpenApp) 1350L else 850L)
             }
         }
@@ -326,7 +354,7 @@ class FloatingOrbService : Service() {
         val allowAutoRearm = s.continuousListeningEnabled && !stopRequested && !lastBlocked && !isGuardActive()
         shouldRearmAfterTts = allowAutoRearm
         if (s.ttsEnabled && ttsReady && lastReply.isNotBlank()) {
-            speakOut(lastReply, s.voiceLanguage.ttsTag, s.speechRate, true)
+            speakOut(lastReply, s.voiceLanguage, s.speechRate, true)
             // Safety fallback in case TTS engine never fires onDone
             if (allowAutoRearm) {
                 val estMs = (1600L + lastReply.length * 42L).coerceIn(2200L, 6500L)
@@ -337,12 +365,13 @@ class FloatingOrbService : Service() {
         }
     }
 
-    private fun speakOut(text: String, localeTag: String, rate: Float, enabled: Boolean) {
+    private fun speakOut(text: String, language: VoiceLanguage, rate: Float, enabled: Boolean) {
         if (!enabled || !ttsReady || text.isBlank()) return
         try {
-            textToSpeech?.language = Locale.forLanguageTag(localeTag)
-            textToSpeech?.setSpeechRate(rate.coerceIn(0.7f, 1.6f))
-            textToSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "macdive_hud_${System.currentTimeMillis()}")
+            val tts = textToSpeech ?: return
+            VoiceManager.applyBestTtsVoice(tts, language)
+            tts.setSpeechRate(rate.coerceIn(0.7f, 1.6f))
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "macdive_hud_${System.currentTimeMillis()}")
         } catch (_: Exception) { }
     }
 
@@ -529,9 +558,10 @@ class FloatingOrbService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            x = 0
-            y = (86 * density).toInt()
+            gravity = Gravity.TOP or Gravity.END
+            x = (12 * density).toInt()
+            // Dock cleanly above middle so it never overlaps bottom input bar or nav dock
+            y = (resources.displayMetrics.heightPixels * 0.14f).toInt().coerceAtLeast((96 * density).toInt())
         }
 
         var initialX = 0
@@ -551,11 +581,13 @@ class FloatingOrbService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchX).toInt()
-                    val dy = (touchY - event.rawY).toInt()
+                    val dx = (touchX - event.rawX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
                     if (abs(dx) > 6 || abs(dy) > 6) moved = true
-                    params.x = initialX + dx
-                    params.y = (initialY + dy).coerceAtLeast((18 * density).toInt())
+                    val maxX = (resources.displayMetrics.widthPixels - container.width).coerceAtLeast(0)
+                    val maxY = (resources.displayMetrics.heightPixels - container.height - (80 * density).toInt()).coerceAtLeast(0)
+                    params.x = (initialX + dx).coerceIn(0, maxX)
+                    params.y = (initialY + dy).coerceIn((36 * density).toInt(), maxY)
                     runCatching { windowManager?.updateViewLayout(container, params) }
                     true
                 }
