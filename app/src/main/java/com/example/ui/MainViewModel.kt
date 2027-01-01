@@ -171,6 +171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val orbRunning: StateFlow<Boolean> = GuardRuntimeState.orbServiceRunning
     val llmStatus: StateFlow<LocalLlmStatus> = LocalLlmEngine.status
     val agentRunState: StateFlow<AgentRunState> = AutonomousAgent.runState
+    val phoneMapSummary: StateFlow<com.example.core.PhoneMapSummary> = com.example.core.PhoneMapStore.summary
 
     init {
         deviceController.startMonitoring()
@@ -426,6 +427,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 label = "SCREEN"
                 deviceController.readScreen()
             }
+            is ParsedCommand.ScanPhoneMap -> {
+                label = "MAP"
+                deviceController.scanAndMapPhoneScreens()
+            }
             is ParsedCommand.CursorDemo -> {
                 label = "CURSOR"
                 deviceController.runCursorDemo()
@@ -459,7 +464,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (conv != null) {
                     label = s.activeEngine.shortLabel.uppercase(Locale.ROOT)
                     conv
-                } else if (LocalLlmEngine.isReady) {
+                } else if (LocalLlmEngine.isReady || s.talkLocalModelPath.isNotBlank() || s.activeLocalModelPath.isNotBlank()) {
+                    val ready = LocalLlmEngine.ensureModelLoadedForRole(
+                        preferredPath = s.talkLocalModelPath.ifBlank { s.activeLocalModelPath },
+                        fallbackPath = s.actionLocalModelPath.ifBlank { s.activeLocalModelPath },
+                    )
+                    if (!ready) {
+                        label = "LOCAL AI"
+                        return@handleParsedCommand repository.addLog(
+                            "Talk model load nahi hua — Models tab se Qwen2.5 1.5B ya 0.5B select karein.",
+                            isUser = false,
+                            isBlocked = false,
+                            actionLabel = label,
+                        )
+                    }
                     val llmRes = LocalLlmEngine.generateHinglishReply(
                         userText = parsed.raw,
                         language = s.voiceLanguage,
@@ -557,6 +575,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val msg = setOrbEnabled(!orbRunning.value)
         viewModelScope.launch {
             repository.addLog(msg, isUser = false, actionLabel = "ORB")
+        }
+    }
+
+    fun scanPhoneMap() {
+        if (!deviceController.isAccessibilityServiceEnabled()) {
+            deviceController.openSettingsScreen("ACCESSIBILITY")
+            _uiBanner.value = "Pehle MACdive Control (Accessibility) ON karein — phir Phone Map scan chalega."
+            return
+        }
+        viewModelScope.launch {
+            val result = deviceController.scanAndMapPhoneScreens()
+            repository.addLog(result, isUser = false, actionLabel = "PHONE MAP")
+            voiceManager.speak(result, settings.value.voiceLanguage, settings.value.speechRate, settings.value.ttsEnabled)
         }
     }
 
@@ -848,7 +879,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _repoFilesLoading.value = false
     }
 
-    fun downloadRepoFile(repoId: String, file: HfRepoFile) {
+    fun downloadRepoFile(repoId: String, file: HfRepoFile, assignRole: com.example.data.ModelRole? = null) {
         if (_downloadProgress.value != null) {
             _modelStatusMessage.value = "Ek download pehle se chal raha hai."
             return
@@ -868,7 +899,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _downloadProgress.value = null
             res.onSuccess { model ->
                 settingsRepository.setActiveLocalModelPath(model.path)
-                _modelStatusMessage.value = "Downloaded ${model.fileName} (${model.formattedSize})."
+                val roleNote = when (assignRole) {
+                    com.example.data.ModelRole.TALK -> {
+                        settingsRepository.setTalkLocalModelPath(model.path)
+                        " (assigned to Talk!)"
+                    }
+                    com.example.data.ModelRole.ACTION -> {
+                        settingsRepository.setActionLocalModelPath(model.path)
+                        " (assigned to Action!)"
+                    }
+                    null -> ""
+                }
+                _modelStatusMessage.value = "Downloaded ${model.fileName} (${model.formattedSize})$roleNote"
                 refreshInstalledModels()
             }.onFailure { err ->
                 _modelStatusMessage.value = err.localizedMessage ?: "Download fail ho gaya."
@@ -882,10 +924,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadRecommendedModel(model: RecommendedGgufModel) {
-        downloadRepoFile(
-            repoId = model.repoId,
-            file = HfRepoFile(fileName = model.fileName, sizeBytes = model.sizeBytes),
-        )
+        if (_downloadProgress.value != null) {
+            _modelStatusMessage.value = "Ek download pehle se chal raha hai."
+            return
+        }
+        viewModelScope.launch {
+            _modelStatusMessage.value = "Checking latest ${model.title} GGUF on Hugging Face…"
+            val resolvedFile = huggingFaceRepository.listRepoGgufFiles(model.repoId).getOrNull()?.let { files ->
+                files.firstOrNull { it.fileName.equals(model.fileName, ignoreCase = true) }
+                    ?: files.firstOrNull { it.fileName.contains("Q4_K_M", ignoreCase = true) }
+                    ?: files.firstOrNull { it.fileName.contains("Q4_K_S", ignoreCase = true) }
+                    ?: files.firstOrNull { it.fileName.contains("Q4_0", ignoreCase = true) }
+            } ?: HfRepoFile(fileName = model.fileName, sizeBytes = model.sizeBytes)
+            downloadRepoFile(
+                repoId = model.repoId,
+                file = resolvedFile,
+                assignRole = model.role,
+            )
+        }
+    }
+
+    fun assignTalkModel(model: InstalledLocalModel) {
+        viewModelScope.launch {
+            val issue = model.compatibilityIssue
+                ?: LocalModelManager.getStandaloneModelIssue(model.fileName, model.sizeBytes)
+            if (issue != null) {
+                _modelStatusMessage.value = issue
+                return@launch
+            }
+            settingsRepository.setTalkLocalModelPath(model.path)
+            settingsRepository.setActiveLocalModelPath(model.path)
+            _modelStatusMessage.value = "Talk model set: ${model.shortName} (Hindi/Hinglish/English)"
+        }
+    }
+
+    fun assignActionModel(model: InstalledLocalModel) {
+        viewModelScope.launch {
+            val issue = model.compatibilityIssue
+                ?: LocalModelManager.getStandaloneModelIssue(model.fileName, model.sizeBytes)
+            if (issue != null) {
+                _modelStatusMessage.value = issue
+                return@launch
+            }
+            settingsRepository.setActionLocalModelPath(model.path)
+            if (settings.value.activeLocalModelPath.isBlank()) {
+                settingsRepository.setActiveLocalModelPath(model.path)
+            }
+            _modelStatusMessage.value = "Action model set: ${model.shortName} (Phone Control)"
+        }
+    }
+
+    fun clearTalkModel() {
+        viewModelScope.launch {
+            settingsRepository.setTalkLocalModelPath("")
+            _modelStatusMessage.value = "Talk slot cleared — auto fallback active."
+        }
+    }
+
+    fun clearActionModel() {
+        viewModelScope.launch {
+            settingsRepository.setActionLocalModelPath("")
+            _modelStatusMessage.value = "Action slot cleared — auto fallback active."
+        }
     }
 
     fun selectActiveLocalModel(path: String) {
@@ -933,6 +1033,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (ok) {
                 if (settings.value.activeLocalModelPath == model.path) {
                     settingsRepository.setActiveLocalModelPath("")
+                }
+                if (settings.value.talkLocalModelPath == model.path) {
+                    settingsRepository.setTalkLocalModelPath("")
+                }
+                if (settings.value.actionLocalModelPath == model.path) {
+                    settingsRepository.setActionLocalModelPath("")
                 }
                 _modelStatusMessage.value = "Deleted ${model.fileName}."
                 refreshInstalledModels()

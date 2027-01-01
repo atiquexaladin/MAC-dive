@@ -84,6 +84,7 @@ class DeviceController(private val context: Context) {
     }
 
     init {
+        PhoneMapStore.init(context)
         torchCameraId = findTorchCameraId()
         refreshSnapshot()
     }
@@ -318,55 +319,315 @@ class DeviceController(private val context: Context) {
         }.distinctBy { it.second }.sortedBy { it.first.lowercase(Locale.ROOT) }
     }
 
+    private fun getDefaultHomeLauncherPackage(): String? {
+        return runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.resolveActivity(homeIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+            info?.activityInfo?.packageName
+        }.getOrNull()
+    }
+
+    private data class ResolvedApp(val label: String, val packageName: String)
+
+    private val exactAliasPackages = linkedMapOf(
+        "youtube studio" to listOf("com.google.android.apps.youtube.creator"),
+        "yt studio" to listOf("com.google.android.apps.youtube.creator"),
+        "youtube music" to listOf("com.google.android.apps.youtube.music"),
+        "yt music" to listOf("com.google.android.apps.youtube.music"),
+        "youtube kids" to listOf("com.google.android.apps.youtube.kids"),
+        "youtube" to listOf("com.google.android.youtube"),
+        "you tube" to listOf("com.google.android.youtube"),
+        "yt" to listOf("com.google.android.youtube"),
+        "google maps" to listOf("com.google.android.apps.maps"),
+        "google photos" to listOf("com.google.android.apps.photos"),
+        "google drive" to listOf("com.google.android.apps.docs"),
+        "google chrome" to listOf("com.android.chrome"),
+        "google meet" to listOf("com.google.android.apps.tachyon"),
+        "google files" to listOf("com.google.android.apps.nbu.files"),
+        "google" to listOf("com.google.android.googlequicksearchbox"),
+        "whatsapp business" to listOf("com.whatsapp.w4b"),
+        "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
+        "wp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
+        "instagram" to listOf("com.instagram.android"),
+        "insta" to listOf("com.instagram.android"),
+        "chrome" to listOf("com.android.chrome"),
+        "browser" to listOf("com.android.chrome"),
+        "maps" to listOf("com.google.android.apps.maps"),
+        "map" to listOf("com.google.android.apps.maps"),
+        "gmail" to listOf("com.google.android.gm"),
+        "mail" to listOf("com.google.android.gm"),
+        "email" to listOf("com.google.android.gm"),
+        "play store" to listOf("com.android.vending"),
+        "playstore" to listOf("com.android.vending"),
+        "spotify" to listOf("com.spotify.music"),
+        "telegram" to listOf("org.telegram.messenger"),
+        "facebook" to listOf("com.facebook.katana"),
+        "fb" to listOf("com.facebook.katana"),
+        "twitter" to listOf("com.twitter.android"),
+        "x" to listOf("com.twitter.android"),
+        "netflix" to listOf("com.netflix.mediaclient"),
+        "settings" to listOf("com.android.settings"),
+        "setting" to listOf("com.android.settings"),
+        "clock" to listOf("com.google.android.deskclock", "com.android.deskclock"),
+        "calendar" to listOf("com.google.android.calendar", "com.android.calendar"),
+        "calculator" to listOf("com.google.android.calculator", "com.android.calculator2", "com.miui.calculator", "com.sec.android.app.popupcalculator"),
+        "calc" to listOf("com.google.android.calculator", "com.android.calculator2", "com.miui.calculator", "com.sec.android.app.popupcalculator"),
+        "camera" to listOf("com.android.camera", "com.google.android.GoogleCamera", "com.sec.android.app.camera", "com.android.camera2"),
+        "photos" to listOf("com.google.android.apps.photos"),
+        "gallery" to listOf("com.google.android.apps.photos", "com.miui.gallery", "com.sec.android.gallery3d"),
+        "messages" to listOf("com.google.android.apps.messaging", "com.samsung.android.messaging"),
+        "sms" to listOf("com.google.android.apps.messaging", "com.samsung.android.messaging"),
+        "phone" to listOf("com.google.android.dialer", "com.samsung.android.dialer"),
+        "dialer" to listOf("com.google.android.dialer", "com.samsung.android.dialer"),
+    )
+
+    private fun resolveTargetApp(rawQuery: String): ResolvedApp? {
+        val query = HinglishTransliterator.toHinglish(rawQuery)
+            .lowercase(Locale.ROOT)
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .removeSuffix(" app")
+            .trim()
+        if (query.isEmpty()) return null
+
+        val pm = context.packageManager
+        // 1. Exact alias key match first (longest specific keys checked first, e.g. "youtube studio" before "youtube")
+        exactAliasPackages[query]?.let { pkgs ->
+            for (pkg in pkgs) {
+                if (pm.getLaunchIntentForPackage(pkg) != null) {
+                    val label = runCatching {
+                        val ai = pm.getApplicationInfo(pkg, 0)
+                        pm.getApplicationLabel(ai).toString()
+                    }.getOrElse { query.replaceFirstChar { it.titlecase(Locale.ROOT) } }
+                    return ResolvedApp(label = label, packageName = pkg)
+                }
+            }
+        }
+
+        val apps = getLaunchableApps()
+        // 2. Exact installed label match
+        apps.firstOrNull {
+            it.first.lowercase(Locale.ROOT).replace(Regex("""\s+"""), " ").trim() == query
+        }?.let { return ResolvedApp(it.first, it.second) }
+
+        // 3. Word-boundary alias match (multi-char keys only — never match single letter "x" inside "mx player"!)
+        val wordAlias = exactAliasPackages.entries.firstOrNull { (k, _) ->
+            k.length >= 2 && Regex("""(?i)\b${Regex.escape(k)}\b""").containsMatchIn(query)
+        }
+        if (wordAlias != null) {
+            for (pkg in wordAlias.value) {
+                if (pm.getLaunchIntentForPackage(pkg) != null) {
+                    val label = runCatching {
+                        val ai = pm.getApplicationInfo(pkg, 0)
+                        pm.getApplicationLabel(ai).toString()
+                    }.getOrElse { wordAlias.key.replaceFirstChar { it.titlecase(Locale.ROOT) } }
+                    return ResolvedApp(label = label, packageName = pkg)
+                }
+            }
+        }
+
+        // 4. Strict prefix/token match on installed launcher apps (avoid picking "YouTube Studio" for "YouTube"
+        //    and avoid picking "Google Photos" for "Google")
+        val disallowedSuffixes = setOf("studio", "music", "kids", "tv", "photos", "maps", "drive", "docs", "meet", "pay")
+        val candidate = apps.firstOrNull { (label, _) ->
+            val l = label.lowercase(Locale.ROOT).trim()
+            if (l.startsWith("$query ")) {
+                val remainder = l.removePrefix("$query ").trim().substringBefore(" ")
+                remainder !in disallowedSuffixes
+            } else {
+                false
+            }
+        } ?: apps.firstOrNull { (label, _) ->
+            val tokens = label.lowercase(Locale.ROOT).split(Regex("""\s+"""))
+            query.length >= 4 && tokens.contains(query) &&
+                tokens.none { it in disallowedSuffixes && !query.contains(it) }
+        }
+        return candidate?.let { ResolvedApp(it.first, it.second) }
+    }
+
     /**
-     * Real mouse-style app opening:
-     * 1. Looks for the app icon already visible on screen — if found, glides cursor & clicks it!
-     * 2. Otherwise returns to Home screen, scans launcher pages (swiping up to 2 pages with cursor trail),
-     *    highlights the app icon, moves the pointer over it, ripples & taps it to launch.
-     * 3. Falls back cleanly to direct PackageManager launch if the icon is tucked inside a folder or hidden.
+     * Guided spatial scan of the user's Home launcher pages:
+     * Goes to Home page 0, records every visible icon & dock item with coordinates, then advances
+     * rightward one page at a time until the page fingerprint stops changing (zero endless loops).
+     */
+    suspend fun scanAndMapPhoneScreens(): String {
+        val service = MacDiveAccessibilityService.instance
+            ?: return "Pehle Accessibility (MACdive Control) permission ON karein — phir phone scan hoga."
+        if (service.isGuardBlocking()) {
+            return "Protected banking/UPI app open hai — scan paused."
+        }
+        val defaultHomePkg = getDefaultHomeLauncherPackage()
+        PhoneMapStore.setScanning(true)
+        CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
+        return try {
+            CursorAgentBus.emit(CursorAgentEvent.HudStatus("Scanning Home…"))
+            service.performVoiceGlobalAction("HOME")
+            delay(620L)
+            if (!service.isLikelyHomeLauncher(defaultHomePkg)) {
+                return "Home screen detect nahi hua — ek baar Home button dabakar retry karein."
+            }
+
+            var pagesScanned = 0
+            val seenFingerprints = mutableSetOf<String>()
+
+            for (page in 0..4) {
+                if (service.isGuardBlocking()) break
+                val icons = service.scanVisibleLauncherIcons()
+                val fp = service.getVisiblePageFingerprint()
+                if (page > 0 && (fp.isEmpty() || fp in seenFingerprints)) {
+                    // Reached the end of Home screen pages — stop cleanly!
+                    break
+                }
+                if (fp.isNotEmpty()) seenFingerprints.add(fp)
+                CursorAgentBus.emit(CursorAgentEvent.HudStatus("Mapping page ${page + 1} (${icons.size} icons)…"))
+                PhoneMapStore.recordPageSnapshot(
+                    pageIndex = page,
+                    items = icons,
+                    markFullScan = true,
+                    pagesCount = page + 1,
+                )
+                pagesScanned = page + 1
+
+                if (page < 4) {
+                    service.scrollOrSwipe("LEFT")
+                    delay(680L)
+                    if (!service.isLikelyHomeLauncher(defaultHomePkg)) break
+                }
+            }
+
+            // Return smoothly to Home page 0
+            service.performVoiceGlobalAction("HOME")
+            delay(420L)
+            val totalApps = PhoneMapStore.summary.value.totalApps
+            CursorAgentBus.emit(CursorAgentEvent.HudStatus("Mapped $totalApps apps!"))
+            "Phone scan complete! $totalApps apps ($pagesScanned pages) yaad kar liye — ab seedha mouse cursor wahan jaake click karega."
+        } finally {
+            PhoneMapStore.setScanning(false)
+            CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
+        }
+    }
+
+    /**
+     * Memory-guided computer-mouse app opening:
+     * 1. Resolves the exact target app & package first (so "YouTube" never opens "YT Studio").
+     * 2. Checks PhoneMapStore to see which exact Home page / dock / folder holds the icon.
+     * 3. Navigates straight to that page (fingerprint-guarded — zero endless random swiping!),
+     *    opens the folder if mapped, highlights the exact icon, glides the glowing cursor over it,
+     *    ripples & clicks it.
+     * 4. Learns every page it visits so next time navigation is instant muscle memory!
+     * 5. Cleanly launches the exact package if hidden in an unmapped folder or app drawer.
      */
     suspend fun openAppWithLiveCursor(rawQuery: String): String {
         val cleanQuery = HinglishTransliterator.toHinglish(rawQuery).trim()
         if (cleanQuery.isEmpty()) return "Bolo kaunsa app kholna hai."
 
-        val service = MacDiveAccessibilityService.instance
-        if (service != null && !service.isGuardBlocking()) {
-            // 1. Check current screen first (instant mouse click if user is already on Home / Drawer)
-            CursorAgentBus.emit(CursorAgentEvent.HudStatus("Finding $cleanQuery…"))
-            if (service.findAndClickVisibleAppIcon(cleanQuery)) {
-                delay(420L)
-                return "${cleanQuery.replaceFirstChar { it.titlecase(Locale.ROOT) }} icon pe click kar diya!"
+        val lower = cleanQuery.lowercase(Locale.ROOT)
+        if (lower == "settings" || lower == "setting") {
+            return if (openIntentSafe(Intent(Settings.ACTION_SETTINGS))) {
+                "Settings khol raha hoon."
+            } else {
+                "Settings open nahi ho paya."
             }
+        }
 
-            // 2. Navigate to Home screen and scan launcher pages like a human using a mouse
-            val curPkg = service.getCurrentPackage()
-            val alreadyHome = curPkg.contains("launcher", ignoreCase = true) ||
-                curPkg.contains("home", ignoreCase = true) ||
-                curPkg.contains("trebuchet", ignoreCase = true)
-            if (!alreadyHome) {
-                CursorAgentBus.emit(CursorAgentEvent.HudStatus("Going Home…"))
-                service.performVoiceGlobalAction("HOME")
-                delay(620L)
-                if (service.findAndClickVisibleAppIcon(cleanQuery)) {
-                    delay(420L)
-                    return "${cleanQuery.replaceFirstChar { it.titlecase(Locale.ROOT) }} mil gaya — click karke khol raha hoon!"
+        val resolved = resolveTargetApp(cleanQuery)
+        val service = MacDiveAccessibilityService.instance
+        val defaultHomePkg = getDefaultHomeLauncherPackage()
+
+        if (resolved != null && service != null && !service.isGuardBlocking()) {
+            // A) If already on Home launcher or app drawer and the exact icon is right here — click immediately!
+            if (service.isLikelyHomeLauncher(defaultHomePkg)) {
+                val visibleIcons = service.scanVisibleLauncherIcons()
+                if (visibleIcons.isNotEmpty()) {
+                    PhoneMapStore.recordPageSnapshot(pageIndex = 0, items = visibleIcons)
+                }
+                CursorAgentBus.emit(CursorAgentEvent.HudStatus("Clicking ${resolved.label}…"))
+                if (service.findAndClickVisibleAppIcon(cleanQuery, resolved.label)) {
+                    delay(380L)
+                    return "${resolved.label} icon pe click kar diya!"
                 }
             }
 
-            // 3. Swipe across up to 2 launcher pages with visible cursor swipe trail to spot the icon
-            repeat(2) {
-                if (!service.isGuardBlocking()) {
-                    service.scrollOrSwipe("LEFT")
-                    delay(680L)
-                    if (service.findAndClickVisibleAppIcon(cleanQuery)) {
-                        delay(420L)
-                        return "${cleanQuery.replaceFirstChar { it.titlecase(Locale.ROOT) }} icon mil gaya — click kar diya!"
+            // B) Check persistent PhoneMapStore for exact learned page/folder!
+            val remembered = PhoneMapStore.findLocation(cleanQuery, resolved.label)
+            CursorAgentBus.emit(CursorAgentEvent.HudStatus("Going Home for ${resolved.label}…"))
+            service.performVoiceGlobalAction("HOME")
+            delay(560L)
+
+            if (!service.isGuardBlocking() && service.isLikelyHomeLauncher(defaultHomePkg)) {
+                val page0Icons = service.scanVisibleLauncherIcons()
+                if (page0Icons.isNotEmpty()) {
+                    PhoneMapStore.recordPageSnapshot(pageIndex = 0, items = page0Icons)
+                }
+                // Quick check on Page 0 / Dock first
+                if (service.findAndClickVisibleAppIcon(cleanQuery, resolved.label)) {
+                    delay(380L)
+                    return "${resolved.label} Home pe mil gaya — click kar diya!"
+                }
+
+                // Navigate straight to remembered page (if known & > 0)
+                if (remembered != null && remembered.pageIndex > 0) {
+                    val targetPage = remembered.pageIndex.coerceAtMost(4)
+                    var lastFp = service.getVisiblePageFingerprint()
+                    for (step in 1..targetPage) {
+                        if (service.isGuardBlocking()) break
+                        CursorAgentBus.emit(CursorAgentEvent.HudStatus("Page ${step + 1} for ${resolved.label}…"))
+                        service.scrollOrSwipe("LEFT")
+                        delay(640L)
+                        if (!service.isLikelyHomeLauncher(defaultHomePkg)) break
+                        val curFp = service.getVisiblePageFingerprint()
+                        if (curFp.isEmpty() || curFp == lastFp) break
+                        lastFp = curFp
+                        PhoneMapStore.recordPageSnapshot(pageIndex = step, items = service.scanVisibleLauncherIcons())
+                    }
+                    if (!remembered.folderName.isNullOrBlank()) {
+                        CursorAgentBus.emit(CursorAgentEvent.HudStatus("Opening ${remembered.folderName}…"))
+                        if (service.findAndClickVisibleFolder(remembered.folderName)) {
+                            delay(460L)
+                        }
+                    }
+                    if (service.findAndClickVisibleAppIcon(cleanQuery, resolved.label)) {
+                        delay(380L)
+                        return "${resolved.label} icon mil gaya — click kar diya!"
+                    }
+                } else {
+                    // C) Not mapped yet — smart fingerprint-guarded scan (learns pages as it goes, stops at last page!)
+                    val seenFp = mutableSetOf<String>()
+                    service.getVisiblePageFingerprint().takeIf { it.isNotEmpty() }?.let { seenFp.add(it) }
+                    for (page in 1..3) {
+                        if (service.isGuardBlocking()) break
+                        CursorAgentBus.emit(CursorAgentEvent.HudStatus("Scanning page ${page + 1}…"))
+                        service.scrollOrSwipe("LEFT")
+                        delay(640L)
+                        if (!service.isLikelyHomeLauncher(defaultHomePkg)) break
+                        val curFp = service.getVisiblePageFingerprint()
+                        if (curFp.isEmpty() || curFp in seenFp) break
+                        seenFp.add(curFp)
+                        PhoneMapStore.recordPageSnapshot(pageIndex = page, items = service.scanVisibleLauncherIcons())
+                        if (service.findAndClickVisibleAppIcon(cleanQuery, resolved.label)) {
+                            delay(380L)
+                            return "${resolved.label} page ${page + 1} pe mil gaya — yaad kar liya aur click kar diya!"
+                        }
                     }
                 }
             }
         }
 
-        // 4. Reliable fallback if icon wasn't on those launcher pages or Accessibility is off
+        // D) Direct exact launch fallback (guarantees YouTube opens YouTube, Google opens Google!)
+        if (resolved != null) {
+            val launch = context.packageManager.getLaunchIntentForPackage(resolved.packageName)
+            if (launch != null && openIntentSafe(launch)) {
+                CursorAgentBus.emit(CursorAgentEvent.HudStatus("Opening ${resolved.label}…"))
+                return "${resolved.label} khol raha hoon."
+            }
+        }
+
+        // System intent fallbacks for Camera / Phone
         return launchAppByName(cleanQuery)
     }
 
@@ -374,88 +635,32 @@ class DeviceController(private val context: Context) {
         val query = HinglishTransliterator.toHinglish(rawQuery).trim().lowercase(Locale.ROOT)
         if (query.isEmpty()) return "Bolo kaunsa app kholna hai."
 
-        // Common Hinglish / short aliases
-        val aliasPackages = mapOf(
-            "youtube" to listOf("com.google.android.youtube"),
-            "yt" to listOf("com.google.android.youtube"),
-            "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
-            "insta" to listOf("com.instagram.android"),
-            "instagram" to listOf("com.instagram.android"),
-            "chrome" to listOf("com.android.chrome"),
-            "browser" to listOf("com.android.chrome"),
-            "maps" to listOf("com.google.android.apps.maps"),
-            "map" to listOf("com.google.android.apps.maps"),
-            "gmail" to listOf("com.google.android.gm"),
-            "mail" to listOf("com.google.android.gm"),
-            "email" to listOf("com.google.android.gm"),
-            "play store" to listOf("com.android.vending"),
-            "playstore" to listOf("com.android.vending"),
-            "spotify" to listOf("com.spotify.music"),
-            "telegram" to listOf("org.telegram.messenger"),
-            "facebook" to listOf("com.facebook.katana"),
-            "fb" to listOf("com.facebook.katana"),
-            "twitter" to listOf("com.twitter.android"),
-            "x" to listOf("com.twitter.android"),
-            "netflix" to listOf("com.netflix.mediaclient"),
-            "settings" to listOf("com.android.settings"),
-            "setting" to listOf("com.android.settings"),
-            "clock" to listOf("com.google.android.deskclock", "com.android.deskclock"),
-            "calendar" to listOf("com.google.android.calendar", "com.android.calendar"),
-            "calculator" to listOf("com.google.android.calculator", "com.android.calculator2"),
-            "calc" to listOf("com.google.android.calculator", "com.android.calculator2"),
-            "camera" to listOf("com.android.camera", "com.google.android.GoogleCamera"),
-            "photos" to listOf("com.google.android.apps.photos"),
-            "gallery" to listOf("com.google.android.apps.photos"),
-            "messages" to listOf("com.google.android.apps.messaging"),
-            "sms" to listOf("com.google.android.apps.messaging"),
-            "phone" to listOf("com.google.android.dialer"),
-            "dialer" to listOf("com.google.android.dialer"),
-        )
-
         if (query == "settings" || query == "setting") {
             return if (openIntentSafe(Intent(Settings.ACTION_SETTINGS))) {
-                "Opening Android Settings."
+                "Settings khol raha hoon."
             } else {
-                "Could not open Settings."
+                "Settings open nahi ho paya."
             }
         }
 
-        val pm = context.packageManager
-        // 1. Check alias exact package
-        val candidatePackages = aliasPackages.entries
-            .firstOrNull { query == it.key || query.contains(it.key) }
-            ?.value
-            .orEmpty()
-        for (pkg in candidatePackages) {
-            val launch = pm.getLaunchIntentForPackage(pkg)
+        val resolved = resolveTargetApp(rawQuery)
+        if (resolved != null) {
+            val launch = context.packageManager.getLaunchIntentForPackage(resolved.packageName)
             if (launch != null && openIntentSafe(launch)) {
-                return "Opening ${rawQuery.trim().replaceFirstChar { it.titlecase(Locale.ROOT) }}."
+                return "${resolved.label} khol raha hoon."
             }
         }
 
-        // 2. Fallback to special system intents for camera / gallery / dialer / messages
         when {
             query.contains("camera") || query.contains("camra") -> {
                 if (openIntentSafe(Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))) {
-                    return "Opening Camera."
+                    return "Camera khol raha hoon."
                 }
             }
             query.contains("phone") || query.contains("dialer") -> {
                 if (openIntentSafe(Intent(Intent.ACTION_DIAL))) {
-                    return "Opening Dialer."
+                    return "Dialer khol raha hoon."
                 }
-            }
-        }
-
-        // 3. Dynamic fuzzy match across installed launcher apps
-        val apps = getLaunchableApps()
-        val exact = apps.firstOrNull { it.first.equals(query, ignoreCase = true) }
-            ?: apps.firstOrNull { it.first.lowercase(Locale.ROOT).contains(query) }
-            ?: apps.firstOrNull { query.contains(it.first.lowercase(Locale.ROOT)) }
-        if (exact != null) {
-            val launch = pm.getLaunchIntentForPackage(exact.second)
-            if (launch != null && openIntentSafe(launch)) {
-                return "${exact.first} khol raha hoon."
             }
         }
 

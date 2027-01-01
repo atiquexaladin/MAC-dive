@@ -95,6 +95,8 @@ data class MacDiveSettings(
     val cursorBubbleEnabled: Boolean = true,
     val continuousListeningEnabled: Boolean = true,
     val activeLocalModelPath: String = "",
+    val talkLocalModelPath: String = "",
+    val actionLocalModelPath: String = "",
     val llmProvider: LlmProviderPreset = LlmProviderPreset.LOCAL_ONLY,
     val llmBaseUrl: String = "",
     val llmModelId: String = "",
@@ -115,6 +117,8 @@ class SettingsRepository(private val context: Context) {
         val CURSOR_BUBBLE = booleanPreferencesKey("cursor_bubble_enabled")
         val CONTINUOUS_LISTENING = booleanPreferencesKey("continuous_listening_enabled")
         val ACTIVE_LOCAL_MODEL = stringPreferencesKey("active_local_model_path")
+        val TALK_LOCAL_MODEL = stringPreferencesKey("talk_local_model_path")
+        val ACTION_LOCAL_MODEL = stringPreferencesKey("action_local_model_path")
         val LLM_PROVIDER = stringPreferencesKey("llm_provider_preset")
         val LLM_BASE_URL = stringPreferencesKey("llm_base_url")
         val LLM_MODEL_ID = stringPreferencesKey("llm_model_id")
@@ -135,6 +139,8 @@ class SettingsRepository(private val context: Context) {
             cursorBubbleEnabled = prefs[Keys.CURSOR_BUBBLE] ?: true,
             continuousListeningEnabled = prefs[Keys.CONTINUOUS_LISTENING] ?: true,
             activeLocalModelPath = prefs[Keys.ACTIVE_LOCAL_MODEL].orEmpty(),
+            talkLocalModelPath = prefs[Keys.TALK_LOCAL_MODEL].orEmpty(),
+            actionLocalModelPath = prefs[Keys.ACTION_LOCAL_MODEL].orEmpty(),
             llmProvider = LlmProviderPreset.fromId(prefs[Keys.LLM_PROVIDER]),
             llmBaseUrl = prefs[Keys.LLM_BASE_URL].orEmpty(),
             llmModelId = prefs[Keys.LLM_MODEL_ID].orEmpty(),
@@ -188,6 +194,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setActiveLocalModelPath(path: String) {
         context.macDiveDataStore.edit { it[Keys.ACTIVE_LOCAL_MODEL] = path }
+    }
+
+    suspend fun setTalkLocalModelPath(path: String) {
+        context.macDiveDataStore.edit { it[Keys.TALK_LOCAL_MODEL] = path }
+    }
+
+    suspend fun setActionLocalModelPath(path: String) {
+        context.macDiveDataStore.edit { it[Keys.ACTION_LOCAL_MODEL] = path }
     }
 
     suspend fun setLlmProviderConfig(

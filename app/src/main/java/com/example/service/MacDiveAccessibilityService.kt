@@ -16,7 +16,9 @@ import com.example.core.CursorAgentBus
 import com.example.core.CursorAgentEvent
 import com.example.core.GuardRuntimeState
 import com.example.core.HinglishTransliterator
+import com.example.core.PhoneMapStore
 import com.example.core.PrivacyRedactor
+import com.example.core.ScannedIconItem
 import java.util.Locale
 
 data class ScreenUiElement(
@@ -61,6 +63,7 @@ class MacDiveAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        PhoneMapStore.init(this)
         GuardRuntimeState.setAccessibilityConnected(true)
         CursorAgentBus.emit(CursorAgentEvent.HudStatus("Screen control active"))
     }
@@ -257,30 +260,71 @@ class MacDiveAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Searches the currently visible screen (home screen, dock, or app drawer) for an app icon
-     * matching [rawAppQuery]. If spotted, highlights its bounding box, glides the live mouse pointer
-     * smoothly onto it, ripples, and taps it to launch — just like using a real mouse on Android!
+     * Checks whether the foreground window is actually the phone's Home launcher or app drawer
+     * so we never accidentally tap random in-app text or swipe inside unrelated apps.
      */
-    fun findAndClickVisibleAppIcon(rawAppQuery: String): Boolean {
-        if (isGuardBlocking()) return false
-        val clean = HinglishTransliterator.toHinglish(rawAppQuery).trim().lowercase(Locale.ROOT)
-        if (clean.isEmpty()) return false
+    fun isLikelyHomeLauncher(defaultHomePkg: String?): Boolean {
+        val pkg = getCurrentPackage().lowercase(Locale.ROOT)
+        if (pkg.isBlank()) return false
+        if (!defaultHomePkg.isNullOrBlank() && pkg == defaultHomePkg.lowercase(Locale.ROOT)) return true
+        return knownLauncherKeywords.any { pkg.contains(it) }
+    }
 
-        val aliases = buildSet {
-            add(clean)
-            when (clean) {
-                "yt" -> add("youtube")
-                "youtube" -> add("yt")
-                "insta" -> add("instagram")
-                "instagram" -> add("insta")
-                "fb" -> add("facebook")
-                "wa" -> add("whatsapp")
-                "calc" -> add("calculator")
-                "mail", "email" -> add("gmail")
-                "playstore" -> add("play store")
-                "setting" -> add("settings")
-                "map" -> add("maps")
-                "photo" -> add("photos")
+    /**
+     * Searches the currently visible launcher / app-drawer screen for an app icon matching
+     * [rawAppQuery] with STRICT exact-name matching.
+     *
+     * Never matches "YT Studio" / "YouTube Studio" / "YouTube Music" when asked for "YouTube",
+     * and never matches "Google Photos" / "Google Maps" when asked for "Google".
+     */
+    fun findAndClickVisibleAppIcon(
+        rawAppQuery: String,
+        resolvedLabel: String? = null,
+    ): Boolean {
+        if (isGuardBlocking()) return false
+        val cleanQuery = normalizeAppLabel(HinglishTransliterator.toHinglish(rawAppQuery))
+        if (cleanQuery.isEmpty()) return false
+
+        val exactTargets = buildSet {
+            add(cleanQuery)
+            resolvedLabel?.let { lbl ->
+                val norm = normalizeAppLabel(lbl)
+                if (norm.isNotEmpty()) add(norm)
+            }
+            // Only add canonical 1-to-1 full/short names — never fuzzy substrings!
+            when (cleanQuery) {
+                "youtube", "you tube", "yt" -> {
+                    add("youtube")
+                    add("you tube")
+                }
+                "youtube studio", "yt studio" -> {
+                    add("youtube studio")
+                    add("yt studio")
+                }
+                "youtube music", "yt music" -> {
+                    add("youtube music")
+                    add("yt music")
+                }
+                "whatsapp", "wp", "wa" -> add("whatsapp")
+                "instagram", "insta" -> add("instagram")
+                "facebook", "fb" -> add("facebook")
+                "calculator", "calc" -> add("calculator")
+                "gmail", "mail", "email" -> add("gmail")
+                "playstore", "play store" -> add("play store")
+                "setting", "settings" -> add("settings")
+                "map", "maps" -> {
+                    add("maps")
+                    add("google maps")
+                }
+                "photo", "photos" -> {
+                    add("photos")
+                    add("google photos")
+                }
+                "google" -> add("google")
+                "chrome" -> add("chrome")
+                "camera", "cam" -> add("camera")
+                "spotify" -> add("spotify")
+                "telegram" -> add("telegram")
             }
         }
 
@@ -288,17 +332,18 @@ class MacDiveAccessibilityService : AccessibilityService() {
         getActiveRoots().forEach { collectNodes(it, allNodes) }
         if (allNodes.isEmpty()) return false
 
-        val (_, screenH) = getScreenDimensions()
+        val (screenW, screenH) = getScreenDimensions()
         var bestNode: AccessibilityNodeInfo? = null
-        var bestLabel = rawAppQuery.trim()
+        var bestLabel = resolvedLabel?.takeIf { it.isNotBlank() } ?: rawAppQuery.trim()
         var bestScore = 0
 
         for (node in allNodes) {
-            if (!node.isVisibleToUser) continue
+            if (!node.isVisibleToUser || node.isEditable) continue
             val rect = Rect()
             node.getBoundsInScreen(rect)
-            if (rect.width() < 28 || rect.height() < 28) continue
-            // Skip tiny status bar items at the very top
+            if (rect.width() < 32 || rect.height() < 32) continue
+            // Ignore wide widgets/banners and status bar / gesture pill
+            if (rect.width() > screenW * 0.45f || rect.height() > screenH * 0.25f) continue
             if (rect.centerY() < screenH * 0.05f || rect.centerY() > screenH * 0.96f) continue
 
             val text = node.text?.toString()?.trim().orEmpty()
@@ -306,27 +351,22 @@ class MacDiveAccessibilityService : AccessibilityService() {
             if (text.isEmpty() && desc.isEmpty()) continue
 
             for (field in listOf(text, desc)) {
-                val f = field.lowercase(Locale.ROOT).trim()
-                if (f.isEmpty() || f.length > 36) continue
-                var score = 0
-                for (a in aliases) {
-                    val s = when {
-                        f == a -> 100
-                        f.startsWith("$a ") || f.endsWith(" $a") -> 88
-                        f.contains(a) && a.length >= 3 -> 78
-                        else -> 0
-                    }
-                    if (s > score) score = s
-                }
-                if (score == 0) continue
+                val normalized = normalizeAppLabel(field)
+                if (normalized.isEmpty() || normalized.length > 36) continue
+
+                // STRICT equality only (or exact "<name>, <unread/folder badge>" stripped safely).
+                val baseBeforeComma = normalized.substringBefore(",").trim()
+                val matchesExact = exactTargets.contains(normalized) || exactTargets.contains(baseBeforeComma)
+                if (!matchesExact) continue
+
                 val clickable = findClickableAncestor(node) ?: if (node.isClickable) node else null
-                if (clickable != null) score += 15
-                // Prefer square-ish app icon tiles / launcher items
-                if (rect.width() in 48..320 && rect.height() in 48..360) score += 6
-                if (score > bestScore && score >= 82) {
+                var score = if (normalized in exactTargets) 120 else 110
+                if (clickable != null) score += 20
+                if (rect.width() in 48..320 && rect.height() in 48..360) score += 10
+                if (score > bestScore) {
                     bestScore = score
                     bestNode = clickable ?: node
-                    bestLabel = field.take(22)
+                    bestLabel = field.substringBefore(",").trim().take(24)
                 }
             }
         }
@@ -334,6 +374,127 @@ class MacDiveAccessibilityService : AccessibilityService() {
         val target = bestNode ?: return false
         return performTapOnNode(target, bestLabel)
     }
+
+    private fun normalizeAppLabel(raw: String): String {
+        return raw.lowercase(Locale.ROOT)
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    /**
+     * Scans all visible app icons and folders on the active Home/Drawer page along with
+     * their normalized screen position and dock flag so MACdive learns where every app lives.
+     */
+    fun scanVisibleLauncherIcons(): List<ScannedIconItem> {
+        if (isGuardBlocking()) return emptyList()
+        val allNodes = mutableListOf<AccessibilityNodeInfo>()
+        getActiveRoots().forEach { collectNodes(it, allNodes) }
+        if (allNodes.isEmpty()) return emptyList()
+
+        val (screenW, screenH) = getScreenDimensions()
+        val seen = LinkedHashMap<String, ScannedIconItem>()
+
+        for (node in allNodes) {
+            if (!node.isVisibleToUser || node.isEditable) continue
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() < 32 || rect.height() < 32) continue
+            if (rect.width() > screenW * 0.45f || rect.height() > screenH * 0.25f) continue
+            if (rect.centerY() < screenH * 0.05f || rect.centerY() > screenH * 0.96f) continue
+
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val rawLabel = (if (text.isNotEmpty()) text else desc).substringBefore(",").trim()
+            if (rawLabel.length < 2 || rawLabel.length > 32) continue
+
+            val norm = normalizeAppLabel(rawLabel)
+            if (norm.length < 2) continue
+            if (norm in ignoredLauncherLabels) continue
+
+            val isFolder = desc.contains("folder", ignoreCase = true) ||
+                node.className?.toString()?.contains("Folder", ignoreCase = true) == true
+            val normX = (rect.centerX() / screenW).coerceIn(0f, 1f)
+            val normY = (rect.centerY() / screenH).coerceIn(0f, 1f)
+            val isDock = normY >= 0.80f
+
+            if (!seen.containsKey(norm)) {
+                seen[norm] = ScannedIconItem(
+                    label = rawLabel,
+                    normX = normX,
+                    normY = normY,
+                    isDock = isDock,
+                    isFolder = isFolder,
+                )
+            }
+        }
+        return seen.values.toList()
+    }
+
+    /**
+     * Compact stable fingerprint of the currently visible launcher page's icons.
+     * Used to detect immediately when a swipe hits the last Home screen page!
+     */
+    fun getVisiblePageFingerprint(): String {
+        val icons = scanVisibleLauncherIcons()
+        if (icons.isEmpty()) return ""
+        return icons.filter { !it.isDock }
+            .map { normalizeAppLabel(it.label) }
+            .distinct()
+            .sorted()
+            .joinToString("|")
+    }
+
+    /**
+     * Finds and clicks a visible Home screen folder by exact/normalized name so MACdive can
+     * open the folder with the glowing mouse cursor and click the target app inside.
+     */
+    fun findAndClickVisibleFolder(folderName: String): Boolean {
+        val targetNorm = normalizeAppLabel(folderName)
+        if (targetNorm.isEmpty()) return false
+        val allNodes = mutableListOf<AccessibilityNodeInfo>()
+        getActiveRoots().forEach { collectNodes(it, allNodes) }
+        val (screenW, screenH) = getScreenDimensions()
+
+        for (node in allNodes) {
+            if (!node.isVisibleToUser || node.isEditable) continue
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() < 40 || rect.height() < 40 || rect.width() > screenW * 0.45f) continue
+            if (rect.centerY() < screenH * 0.05f || rect.centerY() > screenH * 0.96f) continue
+            val text = normalizeAppLabel(node.text?.toString().orEmpty())
+            val desc = normalizeAppLabel(node.contentDescription?.toString().orEmpty())
+            if (text == targetNorm || desc == targetNorm || desc.startsWith("$targetNorm folder")) {
+                val clickable = findClickableAncestor(node) ?: if (node.isClickable) node else node
+                return performTapOnNode(clickable, folderName)
+            }
+        }
+        return false
+    }
+
+    private val ignoredLauncherLabels = setOf(
+        "search", "google search", "voice search", "lens", "home", "back", "recents",
+        "overview", "all apps", "apps", "page", "indicator", "close", "done",
+    )
+
+    private val knownLauncherKeywords = listOf(
+        "launcher",
+        "miui.home",
+        "trebuchet",
+        "quickstep",
+        "nexuslauncher",
+        "sec.android.app.launcher",
+        "oppo.launcher",
+        "vivo.launcher",
+        "bbk.launcher",
+        "nothing.launcher",
+        "oneplus.launcher",
+        "hilauncher",
+        "transsion.hilauncher",
+        "lawnchair",
+        "nova",
+        "home",
+    )
 
     fun clickByQueryResult(rawQuery: String): Pair<Boolean, String> {
         if (isGuardBlocking()) {

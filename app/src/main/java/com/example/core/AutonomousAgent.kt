@@ -80,9 +80,16 @@ object AutonomousAgent {
 
     fun activeBrainLabel(settings: MacDiveSettings): String = when {
         RemoteLlmClient.isConfigured(settings) -> settings.llmProvider.label
-        LocalLlmEngine.isReady -> "Local GGUF"
+        settings.actionLocalModelPath.isNotBlank() || LocalLlmEngine.isReady -> "Action GGUF"
+        settings.talkLocalModelPath.isNotBlank() -> "Talk GGUF"
         else -> "Fast Agent"
     }
+
+    private fun hasAnyLocalModel(settings: MacDiveSettings): Boolean =
+        LocalLlmEngine.isReady ||
+            settings.actionLocalModelPath.isNotBlank() ||
+            settings.talkLocalModelPath.isNotBlank() ||
+            settings.activeLocalModelPath.isNotBlank()
 
     suspend fun runGoal(
         goal: String,
@@ -140,9 +147,9 @@ object AutonomousAgent {
             return AgentOutcome(reply = conv, actionLabel = settings.activeEngine.shortLabel.uppercase(Locale.ROOT))
         }
 
-        // 5. Autonomous Observe -> Decide -> Act -> Verify loop using Remote LLM or Local GGUF!
+        // 5. Autonomous Observe -> Decide -> Act -> Verify loop using Remote LLM or Action/Talk Local GGUF!
         val hasRemote = RemoteLlmClient.isConfigured(settings)
-        val hasLocal = LocalLlmEngine.isReady
+        val hasLocal = hasAnyLocalModel(settings)
         if (hasRemote || hasLocal) {
             CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
             return try {
@@ -200,7 +207,7 @@ object AutonomousAgent {
             onStepProgress(items[i])
 
             val parsed = CommandParser.parse(rawSteps[i], settings.activeEngine, settings.bankingGuardEnabled)
-            val outcome = if (parsed is ParsedCommand.Unknown && (RemoteLlmClient.isConfigured(settings) || LocalLlmEngine.isReady)) {
+            val outcome = if (parsed is ParsedCommand.Unknown && (RemoteLlmClient.isConfigured(settings) || hasAnyLocalModel(settings))) {
                 val screen = deviceController.captureScreenPrompt(32)
                 val decisionRes = askSingleDecision(settings, rawSteps[i], screen, deviceController.getForegroundPackage(), emptyList())
                 decisionRes.getOrNull()?.let { executeDecision(it, settings, deviceController) }
@@ -341,6 +348,13 @@ object AutonomousAgent {
                 language = settings.voiceLanguage,
             )
         } else {
+            val loaded = LocalLlmEngine.ensureModelLoadedForRole(
+                preferredPath = settings.actionLocalModelPath.ifBlank { settings.activeLocalModelPath },
+                fallbackPath = settings.talkLocalModelPath.ifBlank { settings.activeLocalModelPath },
+            )
+            if (!loaded) {
+                return Result.failure(IllegalStateException("Action model load nahi hua — Models tab mein check karein."))
+            }
             LocalLlmEngine.generateAgentDecision(
                 goal = goal,
                 screenContext = screenPrompt,
@@ -447,6 +461,7 @@ object AutonomousAgent {
             is ParsedCommand.TypeOnScreen -> { label = "TYPE"; deviceController.typeOnScreen(parsed.text, parsed.submit) }
             is ParsedCommand.ScrollScreen -> { label = "GESTURE"; deviceController.scrollScreen(parsed.direction) }
             is ParsedCommand.ReadScreen -> { label = "SCREEN"; deviceController.readScreen() }
+            is ParsedCommand.ScanPhoneMap -> { label = "MAP"; deviceController.scanAndMapPhoneScreens() }
             is ParsedCommand.CursorDemo -> { label = "CURSOR"; deviceController.runCursorDemo() }
             is ParsedCommand.OpenSystemAssistant -> { label = "PHONE AI"; deviceController.launchSystemAssistant() }
             is ParsedCommand.AccessibilityGlobal -> { label = "CONTROL"; deviceController.performAccessibilityAction(parsed.action) }

@@ -51,6 +51,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +71,7 @@ import com.example.data.HfModelItem
 import com.example.data.HfRepoFile
 import com.example.data.HuggingFaceRepository
 import com.example.data.InstalledLocalModel
+import com.example.data.ModelRole
 import com.example.data.RecommendedGgufModel
 import com.example.data.local.MacDiveSettings
 import com.example.data.local.ParserEngine
@@ -120,6 +125,10 @@ fun ModelsScreen(
     onDismissRepoFiles: () -> Unit,
     onDownloadRepoFile: (String, HfRepoFile) -> Unit,
     onDownloadRecommended: (RecommendedGgufModel) -> Unit,
+    onAssignTalkModel: (InstalledLocalModel) -> Unit,
+    onAssignActionModel: (InstalledLocalModel) -> Unit,
+    onClearTalkModel: () -> Unit,
+    onClearActionModel: () -> Unit,
     onCancelDownload: () -> Unit,
     onSelectLocalModel: (String) -> Unit,
     onLoadLocalModel: (InstalledLocalModel) -> Unit,
@@ -131,6 +140,7 @@ fun ModelsScreen(
     onOpenOverlaySettings: () -> Unit,
     bottomPadding: PaddingValues,
 ) {
+    var selectedRecFilter by remember { mutableStateOf<ModelRole?>(null) }
     if (selectedRepoForFiles != null) {
         AlertDialog(
             onDismissRequest = onDismissRepoFiles,
@@ -484,6 +494,60 @@ fun ModelsScreen(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = RoseAlert,
                                             )
+                                        } else {
+                                            val isTalkSlot = settings.talkLocalModelPath == model.path
+                                            val isActionSlot = settings.actionLocalModelPath == model.path
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { onAssignTalkModel(model) },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (isTalkSlot) EmeraldGuard else BorderStrong,
+                                                    ),
+                                                    colors = ButtonDefaults.outlinedButtonColors(
+                                                        containerColor = if (isTalkSlot) EmeraldGuard.copy(alpha = 0.16f) else SurfaceCard,
+                                                        contentColor = if (isTalkSlot) EmeraldLight else TextSecondary,
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("assign_talk_${model.fileName}"),
+                                                ) {
+                                                    Text(
+                                                        text = if (isTalkSlot) "Talk ✓" else "Set Talk",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onAssignActionModel(model) },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (isActionSlot) CyanPrimary else BorderStrong,
+                                                    ),
+                                                    colors = ButtonDefaults.outlinedButtonColors(
+                                                        containerColor = if (isActionSlot) CyanContainer else SurfaceCard,
+                                                        contentColor = if (isActionSlot) CyanBright else TextSecondary,
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("assign_action_${model.fileName}"),
+                                                ) {
+                                                    Text(
+                                                        text = if (isActionSlot) "Action ✓" else "Set Action",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
                                         }
                                         Button(
                                             onClick = {
@@ -527,7 +591,7 @@ fun ModelsScreen(
                             }
                         } else {
                             Text(
-                                "No .gguf models downloaded yet — scroll down to Hugging Face GGUF Hub & download Qwen2.5 0.5B or 1.5B!",
+                                "No .gguf models downloaded yet — neeche se Talk aur Action models 1-tap mein download karein!",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
@@ -536,7 +600,93 @@ fun ModelsScreen(
                 }
             }
 
+            item(key = "dual_model_slots") {
+                val talkModelName = installedModels.firstOrNull { it.path == settings.talkLocalModelPath }?.shortName
+                    ?: settings.talkLocalModelPath.substringAfterLast('/').removeSuffix(".gguf").takeIf { it.isNotBlank() }
+                val actionModelName = installedModels.firstOrNull { it.path == settings.actionLocalModelPath }?.shortName
+                    ?: settings.actionLocalModelPath.substringAfterLast('/').removeSuffix(".gguf").takeIf { it.isNotBlank() }
+                MacDiveSurfaceCard(borderColor = EmeraldGuard.copy(alpha = 0.45f)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Dual-Model Setup", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            StatusPillBadge("AUTO SWAP", EmeraldLight)
+                        }
+                        Text(
+                            "Baat karne (Hindi / Hinglish / English) ke liye alag aur phone control karne ke liye alag model select karein. RAM safe rakhne ke liye ek waqt mein ek model auto-swap hota hai.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                        )
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = SurfaceElevated,
+                            border = BorderStroke(1.dp, if (talkModelName != null) EmeraldGuard.copy(alpha = 0.5f) else BorderSubtle),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Talk Model (Hindi • Hinglish • Eng)", style = MaterialTheme.typography.labelSmall, color = EmeraldLight)
+                                    Text(
+                                        text = talkModelName ?: "Auto (same as Action / loaded model)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (talkModelName != null) TextPrimary else TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (talkModelName != null) {
+                                    IconButton(onClick = onClearTalkModel) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear Talk model", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = SurfaceElevated,
+                            border = BorderStroke(1.dp, if (actionModelName != null) CyanPrimary.copy(alpha = 0.5f) else BorderSubtle),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Action Model (Phone Control • JSON)", style = MaterialTheme.typography.labelSmall, color = CyanBright)
+                                    Text(
+                                        text = actionModelName ?: "Auto (same as Talk / loaded model)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (actionModelName != null) TextPrimary else TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (actionModelName != null) {
+                                    IconButton(onClick = onClearActionModel) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear Action model", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "recommended_hinglish_models") {
+                val filteredRecs = HuggingFaceRepository.recommendedMobileModels.filter {
+                    selectedRecFilter == null || it.role == selectedRecFilter
+                }
                 MacDiveSurfaceCard(borderColor = CyanPrimary.copy(alpha = 0.55f)) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -548,18 +698,54 @@ fun ModelsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "Recommended Hinglish Models",
+                                "Recommended Models",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = TextPrimary,
                             )
                             StatusPillBadge("1-TAP GGUF", CyanBright)
                         }
                         Text(
-                            "Sirf standalone Q4_K_M chat models (no LoRA / no 35B!). Phone pe download karke offline Hinglish chat aur smart commands chalao.",
+                            "Sirf standalone Q4_K_M models (no LoRA / no 35B!). Talk (Hindi/English) aur Action (Control) ke liye alag-alag download kar sakte hain.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextMuted,
                         )
-                        HuggingFaceRepository.recommendedMobileModels.forEach { rec ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                null to "All (${HuggingFaceRepository.recommendedMobileModels.size})",
+                                ModelRole.TALK to "Talk (Hi/En)",
+                                ModelRole.ACTION to "Action (Control)",
+                            ).forEach { (role, label) ->
+                                val selected = selectedRecFilter == role
+                                Surface(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { selectedRecFilter = role }
+                                        .testTag("filter_rec_${role?.id ?: "ALL"}"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) CyanContainer else SurfaceElevated,
+                                    border = BorderStroke(1.dp, if (selected) CyanPrimary else BorderSubtle),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) CyanBright else TextSecondary,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        filteredRecs.forEach { rec ->
                             val alreadyInstalled = installedModels.firstOrNull {
                                 it.fileName.equals(rec.fileName, ignoreCase = true)
                             }
@@ -587,7 +773,14 @@ fun ModelsScreen(
                                             color = TextPrimary,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        StatusPillBadge(rec.badge, if (alreadyInstalled != null) EmeraldLight else CyanBright)
+                                        StatusPillBadge(
+                                            rec.badge,
+                                            when {
+                                                alreadyInstalled != null -> EmeraldLight
+                                                rec.role == ModelRole.TALK -> EmeraldLight
+                                                else -> CyanBright
+                                            },
+                                        )
                                     }
                                     Text(
                                         text = "${rec.formattedSize} • ${rec.subtitle}",
@@ -596,8 +789,13 @@ fun ModelsScreen(
                                     )
                                     Button(
                                         onClick = {
-                                            if (alreadyInstalled != null) onLoadLocalModel(alreadyInstalled)
-                                            else onDownloadRecommended(rec)
+                                            if (alreadyInstalled != null) {
+                                                if (rec.role == ModelRole.TALK) onAssignTalkModel(alreadyInstalled)
+                                                else onAssignActionModel(alreadyInstalled)
+                                                onLoadLocalModel(alreadyInstalled)
+                                            } else {
+                                                onDownloadRecommended(rec)
+                                            }
                                         },
                                         enabled = downloadProgress == null || alreadyInstalled != null,
                                         shape = RoundedCornerShape(10.dp),
@@ -617,7 +815,11 @@ fun ModelsScreen(
                                         )
                                         Spacer(modifier = Modifier.size(6.dp))
                                         Text(
-                                            text = if (alreadyInstalled != null) "Installed • Tap to Load" else "Download ${rec.formattedSize}",
+                                            text = if (alreadyInstalled != null) {
+                                                "Use as ${if (rec.role == ModelRole.TALK) "Talk" else "Action"} & Load"
+                                            } else {
+                                                "Download for ${if (rec.role == ModelRole.TALK) "Talk" else "Action"} (${rec.formattedSize})"
+                                            },
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }

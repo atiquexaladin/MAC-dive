@@ -122,6 +122,7 @@ private fun MacDiveApp(viewModel: MainViewModel) {
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val uiBanner by viewModel.uiBanner.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
+    val phoneMapSummary by viewModel.phoneMapSummary.collectAsStateWithLifecycle()
     val hfQuery by viewModel.hfQuery.collectAsStateWithLifecycle()
     val hfModels by viewModel.hfModels.collectAsStateWithLifecycle()
     val hfIsLive by viewModel.hfIsLive.collectAsStateWithLifecycle()
@@ -295,6 +296,7 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         llmStatus = llmStatus,
                         agentRunState = agentRunState,
                         llmTestStatus = llmTestStatus,
+                        phoneMapSummary = phoneMapSummary,
                         onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
@@ -343,6 +345,7 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         llmStatus = llmStatus,
                         agentRunState = agentRunState,
                         llmTestStatus = llmTestStatus,
+                        phoneMapSummary = phoneMapSummary,
                         onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
@@ -392,6 +395,7 @@ private fun ScreenRouter(
     llmStatus: com.example.core.LocalLlmStatus,
     agentRunState: com.example.core.AgentRunState,
     llmTestStatus: String?,
+    phoneMapSummary: com.example.core.PhoneMapSummary,
     onImportLocalModel: () -> Unit,
     onMicTap: () -> Unit,
     onRequestMic: () -> Unit,
@@ -406,12 +410,15 @@ private fun ScreenRouter(
             logs = logs,
             commandInput = commandInput,
             orbRunning = orbRunning,
+            micPermissionGranted = micPermissionGranted,
             accessibilityEnabled = accessibilityEnabled,
+            phoneMapSummary = phoneMapSummary,
             activeProtectedPackage = activeProtected,
             agentRunState = agentRunState,
             pendingConfirmation = pendingConfirmation,
             bannerMessage = uiBanner,
             onMicClick = onMicTap,
+            onRequestMic = onRequestMic,
             onCommandInputChange = viewModel::updateCommandInput,
             onSubmitCommand = viewModel::submitTypedCommand,
             onQuickCommand = viewModel::executeCommand,
@@ -419,6 +426,7 @@ private fun ScreenRouter(
             onOpenWifi = viewModel::openWifiQuick,
             onCheckBattery = viewModel::announceBatteryQuick,
             onToggleOrb = viewModel::toggleOrbQuick,
+            onScanPhoneMap = viewModel::scanPhoneMap,
             onToggleCursorBubble = viewModel::setCursorBubbleEnabled,
             onToggleContinuousListening = viewModel::setContinuousListeningEnabled,
             onCancelAgent = viewModel::cancelAgent,
@@ -472,6 +480,10 @@ private fun ScreenRouter(
             onDismissRepoFiles = viewModel::dismissRepoFiles,
             onDownloadRepoFile = viewModel::downloadRepoFile,
             onDownloadRecommended = viewModel::downloadRecommendedModel,
+            onAssignTalkModel = viewModel::assignTalkModel,
+            onAssignActionModel = viewModel::assignActionModel,
+            onClearTalkModel = viewModel::clearTalkModel,
+            onClearActionModel = viewModel::clearActionModel,
             onCancelDownload = viewModel::cancelDownload,
             onSelectLocalModel = viewModel::selectActiveLocalModel,
             onLoadLocalModel = viewModel::loadLocalModel,

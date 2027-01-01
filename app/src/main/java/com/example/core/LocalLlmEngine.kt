@@ -49,6 +49,27 @@ object LocalLlmEngine {
     val activeModelPath: String
         get() = loadedPath
 
+    /**
+     * Smoothly ensures the desired role model (Talk vs Action) is loaded in RAM.
+     * Keeps only ONE model loaded at a time so low-RAM phones never crash with OOM.
+     * If both Talk and Action share the same model (or already loaded), it returns immediately!
+     */
+    suspend fun ensureModelLoadedForRole(
+        preferredPath: String,
+        fallbackPath: String = "",
+    ): Boolean {
+        val targetPath = when {
+            preferredPath.isNotBlank() && File(preferredPath).exists() -> preferredPath
+            fallbackPath.isNotBlank() && File(fallbackPath).exists() -> fallbackPath
+            loadedHandle != null -> return true
+            else -> return false
+        }
+        if (loadedHandle != null && loadedPath == targetPath) return true
+        val file = File(targetPath)
+        val display = file.name.removeSuffix(".gguf").removeSuffix(".GGUF")
+        return loadModel(targetPath, display).isSuccess
+    }
+
     suspend fun loadModel(
         path: String,
         displayName: String,

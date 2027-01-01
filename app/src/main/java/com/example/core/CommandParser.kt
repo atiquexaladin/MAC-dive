@@ -34,6 +34,7 @@ sealed interface ParsedCommand {
     data class TypeOnScreen(val text: String, val submit: Boolean = false) : ParsedCommand
     data class ScrollScreen(val direction: String) : ParsedCommand
     data object ReadScreen : ParsedCommand
+    data object ScanPhoneMap : ParsedCommand
     data object CursorDemo : ParsedCommand
     data object OpenSystemAssistant : ParsedCommand
     data class AccessibilityGlobal(val action: String) : ParsedCommand
@@ -85,6 +86,13 @@ object CommandParser {
             lower.contains("cursor dikhao") || lower.contains("cursor check")
         ) {
             return ParsedCommand.CursorDemo
+        }
+
+        if (lower.contains("scan phone") || lower.contains("phone scan") || lower.contains("map my phone") ||
+            lower.contains("phone map") || lower.contains("apps scan") || lower.contains("app scan") ||
+            lower.contains("phone yaad") || lower.contains("scan apps")
+        ) {
+            return ParsedCommand.ScanPhoneMap
         }
 
         // 2c. Screen reading ("screen pe kya hai", "read screen", "buttons batao", "yaha kya dikh raha")
@@ -384,7 +392,10 @@ object CommandParser {
 
         // 19. Direct well-known app name spoken alone ("youtube", "whatsapp", "insta", "camera")
         val quickApps = mapOf(
+            "youtube studio" to "YouTube Studio", "yt studio" to "YouTube Studio",
+            "youtube music" to "YouTube Music", "yt music" to "YouTube Music",
             "youtube" to "YouTube", "yt" to "YouTube",
+            "google" to "Google",
             "whatsapp" to "WhatsApp", "wp" to "WhatsApp",
             "instagram" to "Instagram", "insta" to "Instagram",
             "facebook" to "Facebook", "fb" to "Facebook",
@@ -417,7 +428,7 @@ object CommandParser {
         val hasMusicOrVideoHint = Regex("""(?i)\b(song|songs|gaana|gana|gaane|music|video|videos|reel|reels|trailer|news|movie)\b""").containsMatchIn(lower)
 
         val fillerWords = Regex(
-            """(?i)\b(youtube|yt|google|chrome|browser|maps|map|on|in|for|pe|par|per|mein|me|mai|ko|ke|ki|ka|se|search|find|lookup|look|up|dhundho|dhundo|dhundh|dhund|dhoondo|dhoond|khojo|khoj|pata|lagao|laga|play|bajao|baja|sunao|chalao|chala|dikhao|dikha|batao|bata|karo|kar|karna|kardo|karde|de|do|please|zara|bhai|yaar|mujhe|ek|open|kholo|khol|rasta|directions|navigate|to|toh|thoda|wala)\b"""
+            """(?i)\b(youtube|yt|google|chrome|browser|maps|map|app|on|in|for|pe|par|per|mein|me|mai|ko|ke|ki|ka|se|search|find|lookup|look|up|dhundho|dhundo|dhundh|dhund|dhoondo|dhoond|khojo|khoj|pata|lagao|laga|play|bajao|baja|sunao|chalao|chala|dikhao|dikha|batao|bata|karo|kar|karna|kardo|karde|de|do|please|zara|bhai|yaar|mujhe|ek|open|kholo|khol|rasta|directions|navigate|to|toh|thoda|wala)\b"""
         )
 
         // A) Maps / Navigation search
@@ -581,14 +592,17 @@ object CommandParser {
     }
 
     private fun resolveAppAlias(name: String): String {
-        return when (name.lowercase(Locale.ROOT)) {
+        return when (name.lowercase(Locale.ROOT).trim()) {
             "yt" -> "YouTube"
+            "yt studio", "youtube studio" -> "YouTube Studio"
+            "yt music", "youtube music" -> "YouTube Music"
             "wp" -> "WhatsApp"
             "insta" -> "Instagram"
             "fb" -> "Facebook"
             "cam" -> "Camera"
             "calc" -> "Calculator"
             "ps" -> "Play Store"
+            "google" -> "Google"
             else -> name
         }
     }

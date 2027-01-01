@@ -9,6 +9,11 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
+enum class ModelRole(val id: String, val label: String) {
+    TALK("TALK", "Talk (Hindi/Eng)"),
+    ACTION("ACTION", "Action (Control)"),
+}
+
 data class RecommendedGgufModel(
     val id: String,
     val title: String,
@@ -18,6 +23,7 @@ data class RecommendedGgufModel(
     val sizeBytes: Long,
     val minFreeRamGb: Float,
     val badge: String,
+    val role: ModelRole = ModelRole.TALK,
 ) {
     val formattedSize: String get() = LocalModelManager.formatBytes(sizeBytes)
 }
@@ -226,34 +232,59 @@ class HuggingFaceRepository {
     companion object {
         val recommendedMobileModels = listOf(
             RecommendedGgufModel(
-                id = "qwen25_05b",
-                title = "Qwen 2.5 0.5B Instruct",
-                subtitle = "Sabse fast & light — Hindi/Hinglish samajhta hai, 1.8 GB free RAM pe smoothly chalta hai.",
-                repoId = "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
-                fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
-                sizeBytes = 491_000_000L,
-                minFreeRamGb = 1.0f,
-                badge = "BEST FOR YOUR PHONE",
-            ),
-            RecommendedGgufModel(
-                id = "llama32_1b",
-                title = "Llama 3.2 1B Instruct",
-                subtitle = "Meta ka compact smart chat model — acchi Hinglish + English understanding.",
-                repoId = "bartowski/Llama-3.2-1B-Instruct-GGUF",
-                fileName = "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
-                sizeBytes = 807_694_464L,
-                minFreeRamGb = 1.5f,
-                badge = "BALANCED",
-            ),
-            RecommendedGgufModel(
-                id = "qwen25_15b",
+                id = "qwen25_15b_talk",
                 title = "Qwen 2.5 1.5B Instruct",
-                subtitle = "Best Hindi & Hinglish accuracy + smart Android command replies (needs ~2 GB free RAM).",
+                subtitle = "Hindi, Hinglish & English baat karne ke liye BEST model — natural replies deta hai.",
                 repoId = "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
                 fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
                 sizeBytes = 986_000_000L,
                 minFreeRamGb = 1.8f,
-                badge = "SMARTEST HINGLISH",
+                badge = "BEST TALK • HI/EN",
+                role = ModelRole.TALK,
+            ),
+            RecommendedGgufModel(
+                id = "gemma3_1b_talk",
+                title = "Gemma 3 1B Instruct",
+                subtitle = "Google ka compact multilingual chat model — smart English & Hindi/Hinglish talk.",
+                repoId = "bartowski/google_gemma-3-1b-it-GGUF",
+                fileName = "google_gemma-3-1b-it-Q4_K_M.gguf",
+                sizeBytes = 810_000_000L,
+                minFreeRamGb = 1.5f,
+                badge = "SMART TALK",
+                role = ModelRole.TALK,
+            ),
+            RecommendedGgufModel(
+                id = "llama32_1b_talk",
+                title = "Llama 3.2 1B Instruct",
+                subtitle = "Meta ka fast chat model — light phones pe Hindi/English conversational replies.",
+                repoId = "bartowski/Llama-3.2-1B-Instruct-GGUF",
+                fileName = "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+                sizeBytes = 807_694_464L,
+                minFreeRamGb = 1.5f,
+                badge = "FAST TALK",
+                role = ModelRole.TALK,
+            ),
+            RecommendedGgufModel(
+                id = "qwen25_05b_action",
+                title = "Qwen 2.5 0.5B Instruct",
+                subtitle = "Phone control & JSON actions ke liye sabse fast! 1.8 GB free RAM pe makkhan chalta hai.",
+                repoId = "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+                fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                sizeBytes = 491_000_000L,
+                minFreeRamGb = 1.0f,
+                badge = "BEST ACTION",
+                role = ModelRole.ACTION,
+            ),
+            RecommendedGgufModel(
+                id = "smollm2_17b_action",
+                title = "SmolLM2 1.7B Instruct",
+                subtitle = "Structured tool/action decisions ke liye compact edge model (needs ~2 GB free RAM).",
+                repoId = "HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF",
+                fileName = "smollm2-1.7b-instruct-q4_k_m.gguf",
+                sizeBytes = 1_060_000_000L,
+                minFreeRamGb = 2.0f,
+                badge = "SMART ACTION",
+                role = ModelRole.ACTION,
             ),
         )
 

@@ -119,12 +119,15 @@ fun HomeScreen(
     logs: List<CommandLogEntity>,
     commandInput: String,
     orbRunning: Boolean,
+    micPermissionGranted: Boolean,
     accessibilityEnabled: Boolean,
+    phoneMapSummary: com.example.core.PhoneMapSummary,
     activeProtectedPackage: String?,
     agentRunState: AgentRunState,
     pendingConfirmation: PendingConfirmation?,
     bannerMessage: String?,
     onMicClick: () -> Unit,
+    onRequestMic: () -> Unit,
     onCommandInputChange: (String) -> Unit,
     onSubmitCommand: () -> Unit,
     onQuickCommand: (String) -> Unit,
@@ -132,6 +135,7 @@ fun HomeScreen(
     onOpenWifi: () -> Unit,
     onCheckBattery: () -> Unit,
     onToggleOrb: () -> Unit,
+    onScanPhoneMap: () -> Unit,
     onToggleCursorBubble: (Boolean) -> Unit,
     onToggleContinuousListening: (Boolean) -> Unit,
     onCancelAgent: () -> Unit,
@@ -472,6 +476,31 @@ fun HomeScreen(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("perm_mic_chip")
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (micPermissionGranted) EmeraldGuard.copy(alpha = 0.14f) else AmberTorch.copy(alpha = 0.12f))
+                                        .border(
+                                            1.dp,
+                                            if (micPermissionGranted) EmeraldGuard.copy(alpha = 0.4f) else AmberTorch.copy(alpha = 0.4f),
+                                            RoundedCornerShape(12.dp),
+                                        )
+                                        .clickable(onClick = onRequestMic)
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (micPermissionGranted) "Mic: ON" else "Allow Mic",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (micPermissionGranted) EmeraldLight else AmberTorch,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("perm_overlay_chip")
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (hardware.canDrawOverlays) EmeraldGuard.copy(alpha = 0.14f) else AmberTorch.copy(alpha = 0.12f))
                                         .border(
@@ -480,18 +509,21 @@ fun HomeScreen(
                                             RoundedCornerShape(12.dp),
                                         )
                                         .clickable(onClick = onOpenOverlaySettings)
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = if (hardware.canDrawOverlays) "Overlay: ON" else "Enable Overlay",
+                                        text = if (hardware.canDrawOverlays) "Overlay: ON" else "Overlay",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (hardware.canDrawOverlays) EmeraldLight else AmberTorch,
+                                        maxLines = 1,
                                     )
                                 }
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("perm_control_chip")
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (accessibilityEnabled) EmeraldGuard.copy(alpha = 0.14f) else AmberTorch.copy(alpha = 0.12f))
                                         .border(
@@ -500,13 +532,58 @@ fun HomeScreen(
                                             RoundedCornerShape(12.dp),
                                         )
                                         .clickable(onClick = onOpenAccessibilitySettings)
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = if (accessibilityEnabled) "Control: ON" else "Enable Control",
+                                        text = if (accessibilityEnabled) "Control: ON" else "Control",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (accessibilityEnabled) EmeraldLight else AmberTorch,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("scan_phone_map_button")
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !phoneMapSummary.isScanning, onClick = onScanPhoneMap),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (phoneMapSummary.totalApps > 0) EmeraldGuard.copy(alpha = 0.12f) else CyanPrimary.copy(alpha = 0.12f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (phoneMapSummary.totalApps > 0) EmeraldGuard.copy(alpha = 0.45f) else CyanPrimary.copy(alpha = 0.45f),
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (phoneMapSummary.isScanning) "Scanning Home screens…" else "Phone App Map",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = phoneMapSummary.statusText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (phoneMapSummary.totalApps > 0) EmeraldLight else CyanBright,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (phoneMapSummary.isScanning) "…" else if (phoneMapSummary.totalApps > 0) "Re-scan" else "Scan",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (phoneMapSummary.totalApps > 0) EmeraldLight else CyanBright,
+                                        fontWeight = FontWeight.Bold,
                                     )
                                 }
                             }
