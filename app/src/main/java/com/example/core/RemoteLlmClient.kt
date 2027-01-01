@@ -77,7 +77,7 @@ object RemoteLlmClient {
             apiKey = apiKey,
             systemPrompt = "Reply with only: OK",
             userPrompt = "ping",
-            maxTokens = 16,
+            maxTokens = 128,
             temperature = 0.0,
         )
         res.map { "Connected to ${settings.llmProvider.label} ($model)!" }
@@ -357,6 +357,75 @@ object RemoteLlmClient {
         }
     }
 
+    suspend fun fetchAvailableModels(
+        provider: LlmProviderPreset,
+        baseUrl: String,
+        apiKey: String,
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        if (provider == LlmProviderPreset.LOCAL_ONLY) {
+            return@withContext Result.failure(IllegalStateException("Select an online AI provider first."))
+        }
+        val cleanBase = baseUrl.trim().ifBlank { provider.defaultBaseUrl }.trimEnd('/')
+        if (provider.requiresApiKey && apiKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Pehle ${provider.label} API key dalein."))
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val endpoint = if (cleanBase.endsWith("/models")) cleanBase else "$cleanBase/models"
+            val url = URL(endpoint)
+            if (url.protocol != "https" && !isLocalLoopbackOrLan(url.host)) {
+                return@withContext Result.failure(IllegalArgumentException("Use HTTPS for remote endpoints."))
+            }
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = 15_000
+                if (provider == LlmProviderPreset.CLAUDE) {
+                    setRequestProperty("x-api-key", apiKey)
+                    setRequestProperty("anthropic-version", "2023-06-01")
+                } else if (apiKey.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }.orEmpty()
+            if (code !in 200..299) {
+                val errMsg = runCatching {
+                    JSONObject(body).optJSONObject("error")?.optString("message")
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP $code error"
+                return@withContext Result.failure(IllegalStateException(errMsg))
+            }
+            val root = JSONObject(body)
+            val arr = root.optJSONArray("data") ?: root.optJSONArray("models") ?: JSONArray()
+            val ids = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val rawId = obj.optString("id").ifBlank { obj.optString("name") }.trim()
+                    .removePrefix("models/")
+                if (rawId.isBlank()) continue
+                val low = rawId.lowercase()
+                if (low.contains("embed") || low.contains("tts") || low.contains("whisper") ||
+                    low.contains("dall-e") || low.contains("moderation") || low.contains("imagen") ||
+                    low.contains("aqa") || low.contains("veo") || low.contains("decision")
+                ) continue
+                ids.add(rawId)
+            }
+            if (ids.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Provider ne koi chat model return nahi kiya."))
+            }
+            val sorted = ids.distinct().sortedWith(
+                compareByDescending<String> { it.contains("helium") || it.contains("neon") || it.contains("carbon") || it.contains("astra") || it.contains("sol") || it.contains("sonnet-5") || it.contains("opus-5") || it.contains("haiku-5") || it.contains("grok-4.7") || it.contains("deepseek-flash") || it.contains("mistral-5") || it.contains("3.8") }
+                    .thenBy { it }
+            ).take(24)
+            Result.success(sorted)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun postChatCompletion(
         baseUrl: String,
         model: String,
@@ -394,11 +463,22 @@ object RemoteLlmClient {
                 .put(JSONObject().put("role", "system").put("content", systemPrompt))
                 .put(JSONObject().put("role", "user").put("content", userPrompt))
 
+            val lowModel = model.lowercase()
+            val isNewOpenAiReasoning = lowModel.startsWith("gpt-5") ||
+                lowModel.startsWith("gpt-6") ||
+                lowModel.startsWith("o1") ||
+                lowModel.startsWith("o3") ||
+                lowModel.startsWith("o4")
+
             val body = JSONObject()
                 .put("model", model)
                 .put("messages", messages)
-                .put("max_tokens", maxTokens)
-                .put("temperature", temperature)
+            if (isNewOpenAiReasoning) {
+                body.put("max_completion_tokens", maxTokens)
+            } else {
+                body.put("max_tokens", maxTokens)
+                body.put("temperature", temperature)
+            }
 
             conn.outputStream.use { os ->
                 os.write(body.toString().toByteArray(Charsets.UTF_8))

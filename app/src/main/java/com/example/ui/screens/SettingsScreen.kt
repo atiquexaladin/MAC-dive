@@ -25,9 +25,11 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -90,6 +92,9 @@ fun SettingsScreen(
     onOpenAccessibilitySettings: () -> Unit,
     onOpenDndSettings: () -> Unit,
     llmTestStatus: String?,
+    fetchedRemoteModels: Map<String, List<String>>,
+    fetchingRemoteModels: Boolean,
+    onFetchLiveModels: (LlmProviderPreset, String, String?) -> Unit,
     onSaveLlmProvider: (LlmProviderPreset, String, String, String?) -> Unit,
     onTestLlmProvider: (LlmProviderPreset, String, String, String?) -> Unit,
     onClearLlmApiKey: (LlmProviderPreset) -> Unit,
@@ -106,7 +111,12 @@ fun SettingsScreen(
     var apiKeyInput by remember { mutableStateOf("") }
     val hasSavedKeyForSelected = settings.hasSavedKeyFor(selectedProvider)
 
-    LaunchedEffect(selectedProvider, settings.providerModelsMap, settings.providerBaseUrlsMap) {
+    LaunchedEffect(
+        selectedProvider,
+        settings.providerModelsMap,
+        settings.providerBaseUrlsMap,
+        settings.llmModelId,
+    ) {
         baseUrlInput = settings.savedBaseUrlFor(selectedProvider)
         modelIdInput = settings.savedModelFor(selectedProvider)
     }
@@ -373,12 +383,55 @@ fun SettingsScreen(
                                 colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth().testTag("llm_model_id_input"),
                             )
-                            if (selectedProvider.suggestedModels.isNotEmpty()) {
+                            val liveModels = fetchedRemoteModels[selectedProvider.id].orEmpty()
+                            val availableChips = (liveModels + selectedProvider.suggestedModels).distinct()
+                            OutlinedButton(
+                                onClick = {
+                                    onFetchLiveModels(
+                                        selectedProvider,
+                                        baseUrlInput,
+                                        apiKeyInput.takeIf { it.isNotBlank() },
+                                    )
+                                },
+                                enabled = !fetchingRemoteModels,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("llm_fetch_models_button"),
+                            ) {
+                                if (fetchingRemoteModels) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = CyanBright,
+                                    )
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("Fetching Live Models…", color = CyanBright)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Fetch latest live models",
+                                        tint = CyanBright,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(
+                                        text = if (liveModels.isNotEmpty()) {
+                                            "Refresh Live Models (${liveModels.size} loaded)"
+                                        } else {
+                                            "Fetch Live Models"
+                                        },
+                                        color = CyanBright,
+                                    )
+                                }
+                            }
+                            if (availableChips.isNotEmpty()) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    selectedProvider.suggestedModels.forEach { presetModel ->
+                                    availableChips.forEach { presetModel ->
                                         val chosen = modelIdInput.trim() == presetModel
                                         Box(
                                             modifier = Modifier

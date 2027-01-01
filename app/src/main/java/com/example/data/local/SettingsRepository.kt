@@ -76,104 +76,119 @@ enum class LlmProviderPreset(
         id = "GEMINI",
         label = "Gemini",
         defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-        defaultModel = "gemini-2.5-flash",
+        defaultModel = "gemini-helium",
         requiresApiKey = true,
         apiKeyHint = "AIza...",
-        suggestedModels = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"),
+        suggestedModels = listOf("gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash"),
     ),
     OPENAI(
         id = "OPENAI",
         label = "ChatGPT",
         defaultBaseUrl = "https://api.openai.com/v1",
-        defaultModel = "gpt-4o-mini",
+        defaultModel = "gpt-6.2-sol",
         requiresApiKey = true,
         apiKeyHint = "sk-...",
-        suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"),
+        suggestedModels = listOf("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5-mini"),
     ),
     CLAUDE(
         id = "CLAUDE",
         label = "Claude",
         defaultBaseUrl = "https://api.anthropic.com/v1",
-        defaultModel = "claude-3-5-haiku-latest",
+        defaultModel = "claude-sonnet-5-6",
         requiresApiKey = true,
         apiKeyHint = "sk-ant-...",
-        suggestedModels = listOf("claude-3-5-haiku-latest", "claude-3-5-sonnet-latest", "claude-3-7-sonnet-latest"),
+        suggestedModels = listOf("claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2"),
     ),
     GROQ(
         id = "GROQ",
         label = "Groq",
         defaultBaseUrl = "https://api.groq.com/openai/v1",
-        defaultModel = "llama-3.3-70b-versatile",
+        defaultModel = "openai/gpt-oss-120b",
         requiresApiKey = true,
         apiKeyHint = "gsk_...",
-        suggestedModels = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen-2.5-32b"),
+        suggestedModels = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"),
     ),
     PERPLEXITY(
         id = "PERPLEXITY",
         label = "Perplexity",
         defaultBaseUrl = "https://api.perplexity.ai",
-        defaultModel = "sonar",
+        defaultModel = "perplexity/sonar",
         requiresApiKey = true,
         apiKeyHint = "pplx-...",
-        suggestedModels = listOf("sonar", "sonar-pro"),
+        suggestedModels = listOf("perplexity/sonar", "perplexity/sonar-pro", "perplexity/sonar-reasoning-pro"),
     ),
     MISTRAL(
         id = "MISTRAL",
         label = "Mistral",
         defaultBaseUrl = "https://api.mistral.ai/v1",
-        defaultModel = "mistral-small-latest",
+        defaultModel = "mistral-5-flash",
         requiresApiKey = true,
         apiKeyHint = "Mistral key",
-        suggestedModels = listOf("mistral-small-latest", "mistral-medium-latest", "mistral-large-latest"),
+        suggestedModels = listOf("mistral-5-flash", "mistral-large-latest", "mistral-small-latest", "mistral-5-nano"),
     ),
     GROK(
         id = "GROK",
         label = "Grok (xAI)",
         defaultBaseUrl = "https://api.x.ai/v1",
-        defaultModel = "grok-2-latest",
+        defaultModel = "grok-4.7",
         requiresApiKey = true,
         apiKeyHint = "xai-...",
-        suggestedModels = listOf("grok-2-latest", "grok-beta"),
+        suggestedModels = listOf("grok-4.7", "grok-4.20-reasoning", "grok-4.3"),
     ),
     DEEPSEEK(
         id = "DEEPSEEK",
         label = "DeepSeek",
         defaultBaseUrl = "https://api.deepseek.com/v1",
-        defaultModel = "deepseek-chat",
+        defaultModel = "deepseek-flash",
         requiresApiKey = true,
         apiKeyHint = "sk-...",
-        suggestedModels = listOf("deepseek-chat", "deepseek-reasoner"),
+        suggestedModels = listOf("deepseek-flash", "deepseek-v4-pro"),
     ),
     OPENROUTER(
         id = "OPENROUTER",
         label = "OpenRouter",
         defaultBaseUrl = "https://openrouter.ai/api/v1",
-        defaultModel = "google/gemini-2.5-flash",
+        defaultModel = "google/gemini-3.8-flash",
         requiresApiKey = true,
         apiKeyHint = "sk-or-...",
-        suggestedModels = listOf("google/gemini-2.5-flash", "openai/gpt-4o-mini", "anthropic/claude-3.5-haiku"),
+        suggestedModels = listOf("google/gemini-3.8-flash", "openai/gpt-6-luna", "anthropic/claude-sonnet-5-6"),
     ),
     TOGETHER(
         id = "TOGETHER",
         label = "Together AI",
         defaultBaseUrl = "https://api.together.xyz/v1",
-        defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        defaultModel = "deepseek-ai/DeepSeek-V4.1-Flash",
         requiresApiKey = true,
         apiKeyHint = "Together key",
-        suggestedModels = listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo"),
+        suggestedModels = listOf("deepseek-ai/DeepSeek-V4.1-Flash", "Qwen/Qwen4-Max"),
     ),
     OLLAMA(
         id = "OLLAMA",
         label = "Ollama",
         defaultBaseUrl = "http://192.168.1.100:11434/v1",
-        defaultModel = "qwen2.5:3b",
+        defaultModel = "qwen3.8:4b",
         requiresApiKey = false,
         apiKeyHint = "Optional",
-        suggestedModels = listOf("qwen2.5:3b", "llama3.2:3b", "gemma3:4b"),
+        suggestedModels = listOf("qwen3.8:4b", "qwen2.5:3b", "gemma3:4b"),
     );
 
     companion object {
         fun fromId(id: String?): LlmProviderPreset = entries.firstOrNull { it.id == id } ?: LOCAL_ONLY
+
+        fun upgradeLegacyModel(provider: LlmProviderPreset, saved: String): String {
+            val legacy = setOf(
+                "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash",
+                "gpt-4o-mini", "gpt-4o", "gpt-4.1-mini",
+                "claude-3-5-haiku-latest", "claude-3-5-sonnet-latest", "claude-3-7-sonnet-latest",
+                "llama-3.3-70b-versatile", "llama-3.1-8b-instant",
+                "sonar", "sonar-pro",
+                "grok-2-latest", "grok-beta",
+                "deepseek-chat",
+                "google/gemini-2.5-flash", "openai/gpt-4o-mini", "anthropic/claude-3.5-haiku",
+                "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            )
+            return if (saved.isBlank() || saved in legacy) provider.defaultModel else saved
+        }
     }
 }
 
@@ -210,9 +225,9 @@ data class MacDiveSettings(
         encryptedKeyFor(provider).isNotBlank()
 
     fun savedModelFor(provider: LlmProviderPreset): String {
-        val fromMap = providerModelsMap[provider.id].orEmpty()
-        if (fromMap.isNotBlank()) return fromMap
-        return if (provider == llmProvider && llmModelId.isNotBlank()) llmModelId else provider.defaultModel
+        val raw = providerModelsMap[provider.id].orEmpty()
+            .ifBlank { if (provider == llmProvider) llmModelId else "" }
+        return LlmProviderPreset.upgradeLegacyModel(provider, raw)
     }
 
     fun savedBaseUrlFor(provider: LlmProviderPreset): String {

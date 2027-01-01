@@ -139,6 +139,8 @@ private fun MacDiveApp(viewModel: MainViewModel) {
     val llmStatus by viewModel.llmStatus.collectAsStateWithLifecycle()
     val agentRunState by viewModel.agentRunState.collectAsStateWithLifecycle()
     val llmTestStatus by viewModel.llmTestStatus.collectAsStateWithLifecycle()
+    val fetchedRemoteModels by viewModel.fetchedRemoteModels.collectAsStateWithLifecycle()
+    val fetchingRemoteModels by viewModel.fetchingRemoteModels.collectAsStateWithLifecycle()
 
     var micPermissionGranted by remember {
         mutableStateOf(
@@ -296,6 +298,8 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         llmStatus = llmStatus,
                         agentRunState = agentRunState,
                         llmTestStatus = llmTestStatus,
+                        fetchedRemoteModels = fetchedRemoteModels,
+                        fetchingRemoteModels = fetchingRemoteModels,
                         phoneMapSummary = phoneMapSummary,
                         onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
@@ -345,6 +349,8 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         llmStatus = llmStatus,
                         agentRunState = agentRunState,
                         llmTestStatus = llmTestStatus,
+                        fetchedRemoteModels = fetchedRemoteModels,
+                        fetchingRemoteModels = fetchingRemoteModels,
                         phoneMapSummary = phoneMapSummary,
                         onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
@@ -395,6 +401,8 @@ private fun ScreenRouter(
     llmStatus: com.example.core.LocalLlmStatus,
     agentRunState: com.example.core.AgentRunState,
     llmTestStatus: String?,
+    fetchedRemoteModels: Map<String, List<String>>,
+    fetchingRemoteModels: Boolean,
     phoneMapSummary: com.example.core.PhoneMapSummary,
     onImportLocalModel: () -> Unit,
     onMicTap: () -> Unit,
@@ -531,6 +539,9 @@ private fun ScreenRouter(
             onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },
             onOpenDndSettings = { viewModel.deviceController.openSettingsScreen("DND") },
             llmTestStatus = llmTestStatus,
+            fetchedRemoteModels = fetchedRemoteModels,
+            fetchingRemoteModels = fetchingRemoteModels,
+            onFetchLiveModels = viewModel::fetchLiveModels,
             onSaveLlmProvider = viewModel::saveLlmProviderConfig,
             onTestLlmProvider = viewModel::testLlmProviderConnection,
             onClearLlmApiKey = viewModel::clearLlmApiKey,

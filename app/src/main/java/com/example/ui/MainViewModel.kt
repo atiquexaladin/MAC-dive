@@ -165,6 +165,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _llmTestStatus = MutableStateFlow<String?>(null)
     val llmTestStatus: StateFlow<String?> = _llmTestStatus.asStateFlow()
 
+    private val _fetchedRemoteModels = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val fetchedRemoteModels: StateFlow<Map<String, List<String>>> = _fetchedRemoteModels.asStateFlow()
+
+    private val _fetchingRemoteModels = MutableStateFlow(false)
+    val fetchingRemoteModels: StateFlow<Boolean> = _fetchingRemoteModels.asStateFlow()
+
     val hardware: StateFlow<DeviceHardwareSnapshot> = deviceController.snapshot
     val voiceState: StateFlow<VoiceUiState> = voiceManager.state
     val activeProtectedPackage: StateFlow<String?> = GuardRuntimeState.activeProtectedPackage
@@ -808,6 +814,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = { it },
                 onFailure = { "Failed: ${it.localizedMessage ?: "check URL/key/network"}" },
             )
+        }
+    }
+
+    fun fetchLiveModels(
+        provider: LlmProviderPreset,
+        baseUrl: String,
+        plainApiKey: String?,
+    ) {
+        if (_fetchingRemoteModels.value) return
+        viewModelScope.launch {
+            _fetchingRemoteModels.value = true
+            _llmTestStatus.value = "Fetching latest live models from ${provider.label}…"
+            val effectiveKey = plainApiKey?.trim()?.takeIf { it.isNotBlank() }
+                ?: SecureKeyStore.decrypt(settings.value.encryptedKeyFor(provider))
+            val res = RemoteLlmClient.fetchAvailableModels(provider, baseUrl, effectiveKey)
+            res.fold(
+                onSuccess = { models ->
+                    _fetchedRemoteModels.value = _fetchedRemoteModels.value.toMutableMap().apply {
+                        put(provider.id, models)
+                    }
+                    _llmTestStatus.value = "Loaded ${models.size} live models from ${provider.label}!"
+                },
+                onFailure = { err ->
+                    _llmTestStatus.value = "Failed: ${err.localizedMessage ?: "could not fetch live models"}"
+                },
+            )
+            _fetchingRemoteModels.value = false
         }
     }
 
