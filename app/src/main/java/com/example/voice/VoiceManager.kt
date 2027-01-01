@@ -17,12 +17,28 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import com.example.core.HindiSpeechFormatter
 import com.example.core.HinglishTransliterator
+import com.example.data.local.SttEnginePreset
+import com.example.data.local.TtsEnginePreset
 import com.example.data.local.VoiceLanguage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.Locale
+
+data class PipelineTiming(
+    val sttMs: Long = 0L,
+    val thinkMs: Long = 0L,
+    val totalMs: Long = 0L,
+    val sttLabel: String = "",
+    val brainLabel: String = "",
+)
 
 data class VoiceUiState(
     val isListening: Boolean = false,
@@ -36,6 +52,9 @@ data class VoiceUiState(
     val lastHeardText: String = "",
     val lastError: String? = null,
     val needsSystemDialogFallback: Boolean = false,
+    val isTranscribing: Boolean = false,
+    val activeSttLabel: String = "Android Live",
+    val lastSttMs: Long = 0L,
 )
 
 class VoiceManager(
@@ -55,6 +74,12 @@ class VoiceManager(
     private var pendingResumeRunnable: Runnable? = null
     private var pendingStartRunnable: Runnable? = null
     private var sessionGen = 0
+    private val voiceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var cloudListenJob: Job? = null
+    @Volatile private var cloudCancelFlag = false
+    @Volatile private var lastCloudSttEngine: SttEnginePreset = SttEnginePreset.ANDROID_LIVE
+    @Volatile private var lastCloudApiKey: String = ""
+    @Volatile private var lastGeminiModelId: String = "gemini-3.8-flash"
 
     @Volatile private var activeLanguage: VoiceLanguage = VoiceLanguage.AUTO_HINGLISH
     @Volatile private var continuousEnabled: Boolean = true
@@ -162,6 +187,8 @@ class VoiceManager(
 
     fun startListening(language: VoiceLanguage, keepContinuous: Boolean = true) {
         activeLanguage = language
+        cancelCloudListening()
+        lastCloudSttEngine = SttEnginePreset.ANDROID_LIVE
         if (!standardAvailable && !onDeviceAvailable) {
             // Even when SpeechRecognizer isn't advertised, Android's system dialog may work.
             _state.value = _state.value.copy(
@@ -175,10 +202,7 @@ class VoiceManager(
         }
         cancelScheduledResume()
         cancelPendingStart()
-        if (isTtsSpeaking) {
-            runCatching { textToSpeech?.stop() }
-            isTtsSpeaking = false
-        }
+        stopAllPlayback()
         handsFreeSession = keepContinuous && continuousEnabled
         triedStandardFallback = false
         triedLocaleFallback = false
@@ -188,10 +212,139 @@ class VoiceManager(
         _state.value = _state.value.copy(
             continuousActive = handsFreeSession,
             needsSystemDialogFallback = false,
+            isTranscribing = false,
+            activeSttLabel = "Android Live",
             lastError = null,
         )
         val preferOnDevice = !standardAvailable && onDeviceAvailable
         scheduleCleanStart(language.localeTag, preferOnDevice, useExplicitService = false, gapMs = 160L)
+    }
+
+    /**
+     * Ultra-fast modular Cloud STT path (Groq Whisper Turbo / OpenAI Transcribe / Gemini Audio).
+     * Automatically detects end-of-speech (~0.95s silence), sends compact 16 kHz WAV bytes,
+     * measures real STT latency, and falls back smoothly to Android Live if key missing or error.
+     */
+    fun startListeningWithPipeline(
+        language: VoiceLanguage,
+        sttEngine: SttEnginePreset,
+        sttApiKey: String,
+        geminiModelId: String,
+        keepContinuous: Boolean = true,
+    ) {
+        if (sttEngine == SttEnginePreset.ANDROID_LIVE || sttApiKey.isBlank()) {
+            if (sttEngine != SttEnginePreset.ANDROID_LIVE && sttApiKey.isBlank()) {
+                _state.value = _state.value.copy(
+                    lastError = "${sttEngine.label} key missing — using Android Live instead.",
+                )
+            }
+            startListening(language, keepContinuous)
+            return
+        }
+        activeLanguage = language
+        lastCloudSttEngine = sttEngine
+        lastCloudApiKey = sttApiKey
+        lastGeminiModelId = geminiModelId
+        handsFreeSession = keepContinuous && continuousEnabled
+        cancelScheduledResume()
+        cancelPendingStart()
+        destroyRecognizerOnly()
+        cancelCloudListening()
+        stopAllPlayback()
+
+        cloudCancelFlag = false
+        _state.value = _state.value.copy(
+            isListening = true,
+            isTranscribing = false,
+            continuousActive = handsFreeSession,
+            needsSystemDialogFallback = false,
+            activeSttLabel = sttEngine.label,
+            partialText = "Sun raha hoon (${sttEngine.label})…",
+            lastError = null,
+        )
+
+        cloudListenJob = voiceScope.launch {
+            val wav = CloudVoiceClient.recordUtteranceWav(
+                isCancelled = { cloudCancelFlag },
+                onRmsNormalized = { rms ->
+                    if (!cloudCancelFlag) {
+                        _state.value = _state.value.copy(rmsNormalized = rms)
+                    }
+                },
+            )
+            if (cloudCancelFlag) return@launch
+            if (wav == null) {
+                _state.value = _state.value.copy(
+                    isListening = false,
+                    isTranscribing = false,
+                    rmsNormalized = 0f,
+                    partialText = "",
+                )
+                return@launch
+            }
+
+            _state.value = _state.value.copy(
+                isListening = false,
+                isTranscribing = true,
+                rmsNormalized = 0f,
+                partialText = "Converting voice (${sttEngine.label})…",
+            )
+            val result = CloudVoiceClient.transcribe(
+                engine = sttEngine,
+                wavBytes = wav,
+                apiKey = sttApiKey,
+                geminiModelId = geminiModelId,
+                language = language,
+            )
+            if (cloudCancelFlag) return@launch
+
+            result.fold(
+                onSuccess = { tr ->
+                    val clean = if (language == VoiceLanguage.AUTO_HINGLISH || language == VoiceLanguage.HINDI) {
+                        HinglishTransliterator.toHinglish(tr.text)
+                    } else {
+                        tr.text
+                    }
+                    _state.value = _state.value.copy(
+                        isTranscribing = false,
+                        partialText = "",
+                        lastHeardText = clean,
+                        lastSttMs = tr.latencyMs,
+                        lastError = null,
+                    )
+                    if (clean.isNotBlank() && !isSelfEcho(clean)) {
+                        onFinalTranscript(clean)
+                    } else if (handsFreeSession && continuousEnabled) {
+                        scheduleResume(600L)
+                    }
+                },
+                onFailure = { err ->
+                    _state.value = _state.value.copy(
+                        isTranscribing = false,
+                        partialText = "",
+                        lastError = "${sttEngine.label} error: ${err.localizedMessage ?: "falling back to Android Live"}",
+                    )
+                    // Seamless fallback so the user is never blocked
+                    if (standardAvailable || onDeviceAvailable) {
+                        startListening(language, keepContinuous)
+                    }
+                },
+            )
+        }
+    }
+
+    private fun cancelCloudListening() {
+        cloudCancelFlag = true
+        cloudListenJob?.cancel()
+        cloudListenJob = null
+    }
+
+    private fun stopAllPlayback() {
+        CloudVoiceClient.stopPlayback()
+        if (isTtsSpeaking) {
+            runCatching { textToSpeech?.stop() }
+            isTtsSpeaking = false
+        }
     }
 
     private fun scheduleResume(delayMs: Long) {
@@ -199,11 +352,21 @@ class VoiceManager(
         if (!handsFreeSession || !continuousEnabled || isTtsSpeaking) return
         val r = Runnable {
             if (handsFreeSession && continuousEnabled && !isTtsSpeaking) {
-                triedStandardFallback = false
-                triedLocaleFallback = false
-                triedExplicitServiceFallback = false
-                val preferOnDevice = !standardAvailable && onDeviceAvailable
-                scheduleCleanStart(activeLanguage.localeTag, preferOnDevice, useExplicitService = false, gapMs = 180L)
+                if (lastCloudSttEngine != SttEnginePreset.ANDROID_LIVE && lastCloudApiKey.isNotBlank()) {
+                    startListeningWithPipeline(
+                        language = activeLanguage,
+                        sttEngine = lastCloudSttEngine,
+                        sttApiKey = lastCloudApiKey,
+                        geminiModelId = lastGeminiModelId,
+                        keepContinuous = true,
+                    )
+                } else {
+                    triedStandardFallback = false
+                    triedLocaleFallback = false
+                    triedExplicitServiceFallback = false
+                    val preferOnDevice = !standardAvailable && onDeviceAvailable
+                    scheduleCleanStart(activeLanguage.localeTag, preferOnDevice, useExplicitService = false, gapMs = 180L)
+                }
             }
         }
         pendingResumeRunnable = r
@@ -520,9 +683,11 @@ class VoiceManager(
         handsFreeSession = false
         cancelScheduledResume()
         cancelPendingStart()
+        cancelCloudListening()
         destroyRecognizerOnly()
         _state.value = _state.value.copy(
             isListening = false,
+            isTranscribing = false,
             continuousActive = false,
             rmsNormalized = 0f,
             partialText = "",
@@ -530,12 +695,63 @@ class VoiceManager(
         )
     }
 
-    fun speak(text: String, language: VoiceLanguage, rate: Float, enabled: Boolean) {
+    fun speak(
+        text: String,
+        language: VoiceLanguage,
+        rate: Float,
+        enabled: Boolean,
+        ttsEngine: TtsEnginePreset = TtsEnginePreset.LOCAL_ANDROID,
+        openAiApiKey: String = "",
+    ) {
         activeLanguage = language
-        if (!enabled || text.isBlank() || !_state.value.ttsReady) {
+        if (!enabled || ttsEngine == TtsEnginePreset.SILENT || text.isBlank()) {
             if (handsFreeSession && continuousEnabled) {
                 scheduleResume(550L)
             }
+            return
+        }
+        if (ttsEngine == TtsEnginePreset.OPENAI_TTS && openAiApiKey.isNotBlank()) {
+            val spoken = HindiSpeechFormatter.formatForTts(text, language)
+            lastSpokenText = "$text $spoken"
+            lastSpokenAtMs = System.currentTimeMillis()
+            isTtsSpeaking = true
+            cancelScheduledResume()
+            voiceScope.launch {
+                val res = CloudVoiceClient.synthesizeOpenAiSpeech(
+                    context = context,
+                    text = spoken,
+                    apiKey = openAiApiKey,
+                    speed = rate,
+                )
+                res.fold(
+                    onSuccess = { mp3 ->
+                        CloudVoiceClient.playAudioFile(
+                            file = mp3,
+                            onDone = {
+                                isTtsSpeaking = false
+                                lastSpokenAtMs = System.currentTimeMillis()
+                                if (handsFreeSession && continuousEnabled) scheduleResume(1200L)
+                            },
+                            onError = {
+                                isTtsSpeaking = false
+                                speakLocalAndroid(text, language, rate)
+                            },
+                        )
+                    },
+                    onFailure = {
+                        isTtsSpeaking = false
+                        speakLocalAndroid(text, language, rate)
+                    },
+                )
+            }
+            return
+        }
+        speakLocalAndroid(text, language, rate)
+    }
+
+    private fun speakLocalAndroid(text: String, language: VoiceLanguage, rate: Float) {
+        if (!_state.value.ttsReady) {
+            if (handsFreeSession && continuousEnabled) scheduleResume(550L)
             return
         }
         try {
@@ -555,6 +771,7 @@ class VoiceManager(
     }
 
     fun stopSpeaking() {
+        CloudVoiceClient.stopPlayback()
         try {
             textToSpeech?.stop()
         } catch (_: Exception) { }
@@ -567,6 +784,8 @@ class VoiceManager(
 
     fun release() {
         stopListening()
+        CloudVoiceClient.stopPlayback()
+        voiceScope.cancel()
         if (activeInstanceRef?.get() === this) activeInstanceRef = null
         try {
             textToSpeech?.stop()

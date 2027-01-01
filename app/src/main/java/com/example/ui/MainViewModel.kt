@@ -38,9 +38,13 @@ import com.example.data.local.MacDiveSettings
 import com.example.data.local.ParserEngine
 import com.example.data.local.ProtectedAppEntity
 import com.example.data.local.ScheduledTaskEntity
+import com.example.data.local.ActionModePreset
 import com.example.data.local.SettingsRepository
+import com.example.data.local.SttEnginePreset
+import com.example.data.local.TtsEnginePreset
 import com.example.data.local.VoiceLanguage
 import com.example.service.FloatingOrbService
+import com.example.voice.PipelineTiming
 import com.example.voice.VoiceManager
 import com.example.voice.VoiceUiState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +69,7 @@ enum class MacDiveTab(val route: String, val label: String) {
 sealed interface PendingConfirmation {
     data class DialCall(val target: String, val originalText: String) : PendingConfirmation
     data class SendSms(val recipient: String, val body: String, val originalText: String) : PendingConfirmation
+    data class AgentRiskyAction(val prompt: String, val goal: String) : PendingConfirmation
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -171,6 +176,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _fetchingRemoteModels = MutableStateFlow(false)
     val fetchingRemoteModels: StateFlow<Boolean> = _fetchingRemoteModels.asStateFlow()
 
+    private val _lastPipelineTiming = MutableStateFlow<PipelineTiming?>(null)
+    val lastPipelineTiming: StateFlow<PipelineTiming?> = _lastPipelineTiming.asStateFlow()
+
     val hardware: StateFlow<DeviceHardwareSnapshot> = deviceController.snapshot
     val voiceState: StateFlow<VoiceUiState> = voiceManager.state
     val activeProtectedPackage: StateFlow<String?> = GuardRuntimeState.activeProtectedPackage
@@ -240,7 +248,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         // Stop overlay mic capture first so both never compete for AudioRecord
         FloatingOrbService.stopCapture(appContext)
-        voiceManager.startListening(currentSettings.voiceLanguage, keepContinuous = currentSettings.continuousListeningEnabled)
+        val sttKey = currentSettings.sttEngine.requiredKeyProvider?.let { provider ->
+            SecureKeyStore.decrypt(currentSettings.encryptedKeyFor(provider))
+        }.orEmpty()
+        val geminiModel = currentSettings.savedModelFor(LlmProviderPreset.GEMINI)
+            .takeIf { it.isNotBlank() } ?: "gemini-3.8-flash"
+        voiceManager.startListeningWithPipeline(
+            language = currentSettings.voiceLanguage,
+            sttEngine = currentSettings.sttEngine,
+            sttApiKey = sttKey,
+            geminiModelId = geminiModel,
+            keepContinuous = currentSettings.continuousListeningEnabled,
+        )
     }
 
     fun stopVoiceListening() {
@@ -286,16 +305,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 direct is ParsedCommand.ToggleOrb
             val chained = HinglishAssistantBrain.splitChainedSteps(trimmed, currentSettings.activeEngine)
             if (chained.size >= 2 || direct is ParsedCommand.Unknown || !needsViewModelHandler) {
+                val thinkStart = System.currentTimeMillis()
                 val outcome = AutonomousAgent.runGoal(
                     goal = trimmed,
                     settings = currentSettings,
                     deviceController = deviceController,
                 )
+                val thinkMs = System.currentTimeMillis() - thinkStart
+                val sttMs = voiceManager.state.value.lastSttMs
+                _lastPipelineTiming.value = PipelineTiming(
+                    sttMs = sttMs,
+                    thinkMs = thinkMs,
+                    totalMs = sttMs + thinkMs,
+                    sttLabel = voiceManager.state.value.activeSttLabel,
+                    brainLabel = AutonomousAgent.activeBrainLabel(currentSettings),
+                )
+                if (outcome.requiresConfirmation && !outcome.confirmationPrompt.isNullOrBlank()) {
+                    _pendingConfirmation.value = PendingConfirmation.AgentRiskyAction(
+                        prompt = outcome.confirmationPrompt,
+                        goal = trimmed,
+                    )
+                }
                 val safeReply = HinglishTransliterator.toHinglish(
                     if (currentSettings.redactSensitiveEnabled) PrivacyRedactor.redact(outcome.reply) else outcome.reply
                 )
                 repository.addLog(safeReply, isUser = false, isBlocked = outcome.blocked, actionLabel = outcome.actionLabel)
-                voiceManager.speak(safeReply, currentSettings.voiceLanguage, currentSettings.speechRate, currentSettings.ttsEnabled)
+                val openAiKey = if (currentSettings.ttsEngine == TtsEnginePreset.OPENAI_TTS) {
+                    SecureKeyStore.decrypt(currentSettings.encryptedKeyFor(LlmProviderPreset.OPENAI))
+                } else ""
+                voiceManager.speak(
+                    text = safeReply,
+                    language = currentSettings.voiceLanguage,
+                    rate = currentSettings.speechRate,
+                    enabled = currentSettings.ttsEnabled,
+                    ttsEngine = currentSettings.ttsEngine,
+                    openAiApiKey = openAiKey,
+                )
             } else {
                 handleParsedCommand(direct, currentSettings)
             }
@@ -544,13 +589,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmPendingAction() {
         val pending = _pendingConfirmation.value ?: return
         _pendingConfirmation.value = null
-        val msg = when (pending) {
-            is PendingConfirmation.DialCall -> deviceController.openDialer(pending.target)
-            is PendingConfirmation.SendSms -> deviceController.composeSms(pending.recipient, pending.body)
-        }
         viewModelScope.launch {
+            val s = settings.value
+            val msg = when (pending) {
+                is PendingConfirmation.DialCall -> deviceController.openDialer(pending.target)
+                is PendingConfirmation.SendSms -> deviceController.composeSms(pending.recipient, pending.body)
+                is PendingConfirmation.AgentRiskyAction -> AutonomousAgent.runGoal(
+                    goal = pending.goal,
+                    settings = s,
+                    deviceController = deviceController,
+                    confirmedRisky = true,
+                ).reply
+            }
             repository.addLog(msg, isUser = false, actionLabel = "CONFIRMED")
-            voiceManager.speak(msg, settings.value.voiceLanguage, settings.value.speechRate, settings.value.ttsEnabled)
+            voiceManager.speak(msg, s.voiceLanguage, s.speechRate, s.ttsEnabled)
         }
     }
 
@@ -687,6 +739,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setActiveEngine(engine) }
     }
 
+    fun setSttEngine(engine: SttEnginePreset) {
+        viewModelScope.launch { settingsRepository.setSttEngine(engine) }
+    }
+
+    fun setActionMode(mode: ActionModePreset) {
+        viewModelScope.launch { settingsRepository.setActionMode(mode) }
+    }
+
+    fun setTtsEngine(engine: TtsEnginePreset) {
+        viewModelScope.launch { settingsRepository.setTtsEngine(engine) }
+    }
+
     fun setTtsEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setTtsEnabled(enabled) }
     }
@@ -698,7 +762,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun testTtsVoice() {
         val s = settings.value
         val sample = HindiSpeechFormatter.testSampleText(s.voiceLanguage)
-        voiceManager.speak(sample, s.voiceLanguage, s.speechRate, enabled = true)
+        val openAiKey = if (s.ttsEngine == TtsEnginePreset.OPENAI_TTS) {
+            SecureKeyStore.decrypt(s.encryptedKeyFor(LlmProviderPreset.OPENAI))
+        } else ""
+        voiceManager.speak(
+            text = sample,
+            language = s.voiceLanguage,
+            rate = s.speechRate,
+            enabled = true,
+            ttsEngine = s.ttsEngine,
+            openAiApiKey = openAiKey,
+        )
     }
 
     fun setBankingGuard(enabled: Boolean) {

@@ -1,5 +1,15 @@
 package com.example.core
 
+import com.example.core.agent.ActionPlanner
+import com.example.core.agent.ActionVerifier
+import com.example.core.agent.AgentStateMachine
+import com.example.core.agent.AgentTaskState
+import com.example.core.agent.ConversationContext
+import com.example.core.agent.ExecutionTelemetry
+import com.example.core.agent.ExecutionTraceEntry
+import com.example.core.agent.HinglishIntentEngine
+import com.example.core.agent.IntentType
+import com.example.core.agent.StructuredIntent
 import com.example.data.local.MacDiveSettings
 import com.example.data.local.ParserEngine
 import kotlinx.coroutines.delay
@@ -37,6 +47,10 @@ data class AgentOutcome(
     val reply: String,
     val blocked: Boolean = false,
     val actionLabel: String = "AGENT",
+    val requiresConfirmation: Boolean = false,
+    val confirmationPrompt: String? = null,
+    val pendingIntent: StructuredIntent? = null,
+    val taskState: AgentTaskState = AgentTaskState.COMPLETED,
 )
 
 /**
@@ -56,11 +70,16 @@ object AutonomousAgent {
     private val _runState = MutableStateFlow(AgentRunState())
     val runState: StateFlow<AgentRunState> = _runState.asStateFlow()
 
+    val stateMachine = AgentStateMachine()
+    val context = ConversationContext()
+    val taskState: StateFlow<AgentTaskState> = stateMachine.state
+
     @Volatile
     private var cancelRequested = false
 
     fun cancel() {
         cancelRequested = true
+        stateMachine.requestCancel("User cancelled")
         val cur = _runState.value
         if (cur.isRunning) {
             _runState.value = cur.copy(
@@ -106,15 +125,47 @@ object AutonomousAgent {
         goal: String,
         settings: MacDiveSettings,
         deviceController: DeviceController,
+        confirmedRisky: Boolean = false,
+        speechConfidence: Float = 1.0f,
         onStepProgress: (AgentStepItem) -> Unit = {},
     ): AgentOutcome {
+        val rawTrimmed = HinglishTransliterator.toHinglish(goal.trim())
+        // Instant cancellation check BEFORE starting a new task!
+        if (HinglishIntentEngine.isImmediateCancel(rawTrimmed)) {
+            cancel()
+            return AgentOutcome(
+                reply = "Theek hai bhai, ruk gaya hoon.",
+                actionLabel = "STOP",
+                taskState = AgentTaskState.CANCELLED,
+            )
+        }
+
         cancelRequested = false
-        val trimmed = HinglishTransliterator.toHinglish(goal.trim())
+        stateMachine.startNewTask()
+        stateMachine.transitionTo(AgentTaskState.UNDERSTANDING, "New goal")
+
+        // Keep context synchronized with fresh screen elements if Accessibility is available
+        val observedRefs = deviceController.captureContextRefs()
+        if (observedRefs.isNotEmpty()) {
+            context.recordObservedScreen(observedRefs)
+        }
+
+        val intent = HinglishIntentEngine.understand(
+            rawTranscript = goal,
+            engine = settings.activeEngine,
+            context = context,
+            bankingGuardEnabled = settings.bankingGuardEnabled,
+            speechConfidence = speechConfidence,
+        )
+        val trimmed = intent.normalizedText.ifBlank { rawTrimmed }
         val brain = activeBrainLabel(settings)
 
         // 1. Global safety check BEFORE planning anything
-        if (settings.bankingGuardEnabled && PrivacyRedactor.isRiskyBankingCommand(trimmed)) {
-            val reason = "Blocked: banking, UPI payments, OTP, and PIN actions are disabled for your safety."
+        if (settings.bankingGuardEnabled && (intent.safety.isHardBlocked || PrivacyRedactor.isRiskyBankingCommand(trimmed))) {
+            val reason = intent.safety.reason.ifBlank {
+                "Blocked: banking, UPI payments, OTP, and PIN actions are disabled for your safety."
+            }
+            stateMachine.transitionTo(AgentTaskState.FAILED, "Safety guard")
             _runState.value = AgentRunState(
                 goal = trimmed,
                 isRunning = false,
@@ -122,10 +173,87 @@ object AutonomousAgent {
                 steps = listOf(AgentStepItem(1, "Banking safety guard", AgentStepStatus.BLOCKED, reason)),
                 summary = reason,
             )
-            return AgentOutcome(reply = reason, blocked = true, actionLabel = "GUARD")
+            ExecutionTelemetry.record(
+                ExecutionTraceEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    transcript = goal,
+                    normalizedText = trimmed,
+                    intentType = intent.intentType.name,
+                    confidence = intent.confidence,
+                    planSummary = "BLOCKED",
+                    executedActions = emptyList(),
+                    verificationResult = "Blocked by banking guard",
+                    finalState = AgentTaskState.FAILED,
+                    failureReason = reason,
+                ),
+            )
+            return AgentOutcome(reply = reason, blocked = true, actionLabel = "GUARD", taskState = AgentTaskState.FAILED)
+        }
+
+        // 1b. If intent is ambiguous or low-confidence speech, ASK instead of guessing!
+        if (intent.isAmbiguous) {
+            val ask = intent.clarificationPrompt ?: "Thoda clear bolo bhai, kya karna hai?"
+            context.setPendingClarification(ask, intent.intentType.name)
+            stateMachine.transitionTo(AgentTaskState.WAITING_FOR_USER, "Ambiguous intent")
+            ExecutionTelemetry.record(
+                ExecutionTraceEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    transcript = goal,
+                    normalizedText = trimmed,
+                    intentType = intent.intentType.name,
+                    confidence = intent.confidence,
+                    planSummary = "ASK_USER",
+                    executedActions = emptyList(),
+                    verificationResult = "Waiting for clarification",
+                    finalState = AgentTaskState.WAITING_FOR_USER,
+                    failureReason = ask,
+                ),
+            )
+            return AgentOutcome(reply = ask, actionLabel = "CLARIFY", taskState = AgentTaskState.WAITING_FOR_USER)
+        }
+
+        // 1c. Strict schema validation + confirmation gate for irreversible/risky commands
+        if (intent.intentType != IntentType.UNKNOWN && intent.intentType != IntentType.HARDWARE) {
+            val validated = intent.validateSchema()
+            if (validated.isFailure) {
+                val ask = validated.exceptionOrNull()?.message ?: "Thoda clear bolo bhai."
+                stateMachine.transitionTo(AgentTaskState.WAITING_FOR_USER, "Schema incomplete")
+                return AgentOutcome(reply = ask, actionLabel = "CLARIFY", taskState = AgentTaskState.WAITING_FOR_USER)
+            }
+            if (settings.confirmRiskyActions && intent.safety.requiresConfirmation && !confirmedRisky) {
+                val prompt = intent.safety.reason.ifBlank { "Confirm karein?" }
+                stateMachine.transitionTo(AgentTaskState.WAITING_FOR_USER, "Awaiting user confirmation")
+                return AgentOutcome(
+                    reply = prompt,
+                    actionLabel = "CONFIRM",
+                    requiresConfirmation = true,
+                    confirmationPrompt = prompt,
+                    pendingIntent = intent,
+                    taskState = AgentTaskState.WAITING_FOR_USER,
+                )
+            }
+        }
+
+        // 1d. Handle upgraded structured intents (relative cursor, hover, spatial disambiguated click, close app, verified open app, message)
+        handleStructuredIntentIfSpecialized(intent, settings, deviceController)?.let { outcome ->
+            ExecutionTelemetry.record(
+                ExecutionTraceEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    transcript = goal,
+                    normalizedText = trimmed,
+                    intentType = intent.intentType.name,
+                    confidence = intent.confidence,
+                    planSummary = ActionPlanner.buildPlan(intent).joinToString(" -> ") { it.action.name },
+                    executedActions = listOf(intent.intentType.name),
+                    verificationResult = outcome.reply,
+                    finalState = outcome.taskState,
+                ),
+            )
+            return outcome
         }
 
         // 2. Check for multi-step deterministic chained commands first ("YouTube kholo aur Arijit search karo")
+        stateMachine.transitionTo(AgentTaskState.PLANNING, "Checking chained plan")
         val chainedSteps = HinglishAssistantBrain.splitChainedSteps(trimmed, settings.activeEngine)
         if (chainedSteps.size >= 2) {
             CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
@@ -217,16 +345,22 @@ object AutonomousAgent {
             )
         }
 
-        // 6. Autonomous Observe -> Decide -> Act -> Verify loop using active Online AI or Action GGUF!
-        if (hasRemote || hasLocal) {
+        // 6. Autonomous Observe -> Decide -> Act -> Verify loop respecting selected Action Mode
+        val preferLocalAction = settings.actionMode == com.example.data.local.ActionModePreset.LOCAL_GGUF && hasLocal
+        val useRemoteForAction = when {
+            preferLocalAction -> false
+            settings.actionMode == com.example.data.local.ActionModePreset.CLOUD_ONLY -> hasRemote
+            else -> hasRemote
+        }
+        if (useRemoteForAction || hasLocal) {
             CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
             return try {
                 runLlmAgentLoop(
                     goal = trimmed,
                     settings = settings,
                     deviceController = deviceController,
-                    useRemote = hasRemote,
-                    brainLabel = brain,
+                    useRemote = useRemoteForAction,
+                    brainLabel = if (useRemoteForAction) brain else "Action GGUF",
                     onStepProgress = onStepProgress,
                 )
             } finally {
@@ -235,12 +369,145 @@ object AutonomousAgent {
         }
 
         // 7. Helpful fallback when no LLM is connected/loaded (always Hinglish Roman script!)
+        stateMachine.transitionTo(AgentTaskState.WAITING_FOR_USER, "No matching intent/LLM")
         val fallback = if (HindiSpeechFormatter.isHindiVoice(settings.voiceLanguage)) {
             "Samajh nahi aaya bhai — \"YouTube kholo\", \"songs search karo\", ya Settings mein Gemini / ChatGPT API key add karein."
         } else {
             "Didn't catch that — try \"open YouTube\", add a Gemini / ChatGPT key in Settings, or load a local model."
         }
-        return AgentOutcome(reply = fallback, actionLabel = "TIP")
+        return AgentOutcome(reply = fallback, actionLabel = "TIP", taskState = AgentTaskState.WAITING_FOR_USER)
+    }
+
+    /**
+     * Executes upgraded spatial, cursor, context-aware, and post-action verified intents cleanly.
+     */
+    private suspend fun handleStructuredIntentIfSpecialized(
+        intent: StructuredIntent,
+        settings: MacDiveSettings,
+        deviceController: DeviceController,
+    ): AgentOutcome? {
+        return when (intent.intentType) {
+            IntentType.PAUSE_WAIT -> {
+                stateMachine.transitionTo(AgentTaskState.WAITING_FOR_USER, "Paused by user")
+                AgentOutcome("Theek hai, ruk gaya hoon — bolo jab aage badhna ho.", actionLabel = "PAUSE", taskState = AgentTaskState.WAITING_FOR_USER)
+            }
+            IntentType.MOVE_CURSOR -> {
+                stateMachine.transitionTo(AgentTaskState.PLANNING, "Move cursor")
+                stateMachine.transitionTo(AgentTaskState.EXECUTING, "Moving pointer")
+                val msg = deviceController.moveCursorRelative(intent.cursorDx, intent.cursorDy)
+                stateMachine.transitionTo(AgentTaskState.COMPLETED, "Moved cursor")
+                AgentOutcome(msg, actionLabel = "CURSOR")
+            }
+            IntentType.CURSOR_HOLD_ON -> {
+                stateMachine.transitionTo(AgentTaskState.PLANNING, "Hover cursor")
+                stateMachine.transitionTo(AgentTaskState.EXECUTING, "Positioning pointer")
+                val (ok, msg) = deviceController.hoverCursorOnTarget(intent.targetElement, intent.spatialFilter)
+                stateMachine.transitionTo(if (ok) AgentTaskState.COMPLETED else AgentTaskState.WAITING_FOR_USER, msg)
+                AgentOutcome(msg, actionLabel = "CURSOR", taskState = if (ok) AgentTaskState.COMPLETED else AgentTaskState.WAITING_FOR_USER)
+            }
+            IntentType.CURSOR_CLICK -> {
+                stateMachine.transitionTo(AgentTaskState.PLANNING, "Cursor click")
+                stateMachine.transitionTo(AgentTaskState.EXECUTING, "Dispatching click")
+                val before = deviceController.captureScreenSignature()
+                val (ok, msg) = deviceController.clickCurrentCursor()
+                stateMachine.transitionTo(AgentTaskState.VERIFYING, "Verifying click")
+                delay(450L)
+                val after = deviceController.captureScreenSignature()
+                val step = ActionPlanner.buildPlan(intent).firstOrNull()
+                val verified = if (step != null) ActionVerifier.verifyStep(step, before, after, executionReportedOk = ok) else null
+                val finalState = if (ok && (verified?.verified != false)) AgentTaskState.COMPLETED else AgentTaskState.FAILED
+                stateMachine.transitionTo(finalState, verified?.reason ?: msg)
+                AgentOutcome(msg, actionLabel = "CLICK", taskState = finalState)
+            }
+            IntentType.CURSOR_DOUBLE_TAP -> {
+                stateMachine.transitionTo(AgentTaskState.PLANNING, "Double tap")
+                stateMachine.transitionTo(AgentTaskState.EXECUTING, "Dispatching double tap")
+                val (ok, msg) = deviceController.doubleTapCurrentCursor()
+                stateMachine.transitionTo(if (ok) AgentTaskState.COMPLETED else AgentTaskState.FAILED, msg)
+                AgentOutcome(msg, actionLabel = "CURSOR", taskState = if (ok) AgentTaskState.COMPLETED else AgentTaskState.FAILED)
+            }
+            IntentType.CURSOR_LONG_PRESS -> {
+                stateMachine.transitionTo(AgentTaskState.PLANNING, "Long press")
+                stateMachine.transitionTo(AgentTaskState.EXECUTING, "Dispatching long press")
+                val (ok, msg) = deviceController.longPressCurrentCursor()
+                stateMachine.transitionTo(if (ok) AgentTaskState.COMPLETED else AgentTaskState.FAILED, msg)
+                AgentOutcome(msg, actionLabel = "CURSOR", taskState = if (ok) AgentTaskState.COMPLETED else AgentTaskState.FAILED)
+            }
+            IntentType.CLICK_ELEMENT -> {
+                if (intent.spatialFilter.isNullOrBlank()) return null
+                stateMachine.transitionTo(AgentTaskState.PLANNING, "Spatial click")
+                stateMachine.transitionTo(AgentTaskState.EXECUTING, "Disambiguated tap")
+                val before = deviceController.captureScreenSignature()
+                val (ok, msg) = deviceController.clickDisambiguated(
+                    query = intent.targetElement,
+                    spatialHint = intent.spatialFilter,
+                    roleHint = intent.actionParam.takeIf { it.isNotBlank() },
+                )
+                if (!ok) {
+                    stateMachine.transitionTo(AgentTaskState.WAITING_FOR_USER, msg)
+                    return AgentOutcome(msg, actionLabel = "CLARIFY", taskState = AgentTaskState.WAITING_FOR_USER)
+                }
+                stateMachine.transitionTo(AgentTaskState.VERIFYING, "Verifying spatial click")
+                delay(550L)
+                val after = deviceController.captureScreenSignature()
+                val step = ActionPlanner.buildPlan(intent).lastOrNull()
+                val v = if (step != null) ActionVerifier.verifyStep(step, before, after, executionReportedOk = true) else null
+                val finalState = if (v?.verified != false) AgentTaskState.COMPLETED else AgentTaskState.WAITING_FOR_USER
+                stateMachine.transitionTo(finalState, v?.reason ?: msg)
+                AgentOutcome(if (v?.verified == true) msg else (v?.reason ?: msg), actionLabel = "TAP", taskState = finalState)
+            }
+            IntentType.CLOSE_APP -> {
+                stateMachine.transitionTo(AgentTaskState.PLANNING, "Close app")
+                stateMachine.transitionTo(AgentTaskState.EXECUTING, "Going Home")
+                val msg = deviceController.performAccessibilityAction("HOME")
+                stateMachine.transitionTo(AgentTaskState.COMPLETED, msg)
+                AgentOutcome(
+                    if (intent.targetApp.isNotBlank()) "${intent.targetApp} band kar diya." else msg,
+                    actionLabel = "CLOSE",
+                )
+            }
+            IntentType.SEND_MESSAGE -> {
+                if (intent.targetPerson.isNotBlank()) {
+                    context.recordVerifiedContact(intent.targetPerson)
+                }
+                stateMachine.transitionTo(AgentTaskState.PLANNING, "Compose verified message")
+                stateMachine.transitionTo(AgentTaskState.EXECUTING, "Opening composer")
+                val msg = if (intent.targetApp.equals("SMS", ignoreCase = true)) {
+                    deviceController.composeSms(intent.targetPerson, intent.messageContent)
+                } else {
+                    deviceController.composeWhatsApp(intent.targetPerson, intent.messageContent)
+                }
+                stateMachine.transitionTo(AgentTaskState.COMPLETED, "Composer opened")
+                AgentOutcome(msg, actionLabel = intent.targetApp.ifBlank { "MSG" }.uppercase(Locale.ROOT))
+            }
+            IntentType.OPEN_APP -> {
+                // Use verified launch for accurate context tracking & truthful verification!
+                stateMachine.transitionTo(AgentTaskState.PLANNING, "Open ${intent.targetApp}")
+                stateMachine.transitionTo(AgentTaskState.EXECUTING, "Launching ${intent.targetApp}")
+                val before = deviceController.captureScreenSignature()
+                val msg = deviceController.openAppWithLiveCursor(intent.targetApp)
+                val pkg = deviceController.getForegroundPackage()
+                stateMachine.transitionTo(AgentTaskState.VERIFYING, "Verifying ${intent.targetApp}")
+                delay(750L)
+                val after = deviceController.captureScreenSignature()
+                val step = ActionPlanner.buildPlan(intent).first()
+                val verified = ActionVerifier.verifyStep(step, before, after, expectedPackage = null, executionReportedOk = !msg.contains("nahi mila", ignoreCase = true))
+                if (verified.verified || after.packageName.isNotBlank() && after.packageName != before.packageName) {
+                    context.recordAppOpened(intent.targetApp, after.packageName.ifBlank { pkg })
+                    HinglishAssistantBrain.lastOpenedApp = intent.targetApp
+                    stateMachine.transitionTo(AgentTaskState.COMPLETED, verified.reason)
+                    AgentOutcome(msg, actionLabel = "APP", taskState = AgentTaskState.COMPLETED)
+                } else {
+                    stateMachine.transitionTo(AgentTaskState.FAILED, verified.reason)
+                    AgentOutcome(msg, actionLabel = "APP", taskState = AgentTaskState.FAILED)
+                }
+            }
+            IntentType.CONVERSATION -> {
+                stateMachine.transitionTo(AgentTaskState.COMPLETED, "Context reply")
+                AgentOutcome(intent.messageContent, actionLabel = "CONTEXT")
+            }
+            else -> null
+        }
     }
 
     private suspend fun runChainedPlan(

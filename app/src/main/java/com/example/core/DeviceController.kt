@@ -921,6 +921,72 @@ class DeviceController(private val context: Context) {
         return service.captureScreenSnapshot(maxElements).toPromptText(maxElements)
     }
 
+    fun captureScreenSignature(): com.example.core.agent.ScreenSignature {
+        val service = MacDiveAccessibilityService.instance
+        if (service == null) {
+            return com.example.core.agent.ScreenSignature(
+                packageName = GuardRuntimeState.foregroundPackage.value,
+                fingerprint = "",
+                elementCount = 0,
+                isLoading = false,
+            )
+        }
+        return service.captureScreenSnapshot(40).toSignature()
+    }
+
+    fun captureContextRefs(): List<com.example.core.agent.ContextElementRef> {
+        val service = MacDiveAccessibilityService.instance ?: return emptyList()
+        return service.captureScreenSnapshot(40).toContextRefs()
+    }
+
+    fun moveCursorRelative(dx: Float, dy: Float): String {
+        val service = MacDiveAccessibilityService.instance
+            ?: return "Enable MACdive Voice Control in Accessibility settings to move the cursor."
+        return service.moveCursorRelative(dx, dy)
+    }
+
+    fun hoverCursorOnTarget(query: String, spatialHint: String? = null): Pair<Boolean, String> {
+        val service = MacDiveAccessibilityService.instance
+            ?: return false to "Enable MACdive Voice Control in Accessibility settings to target elements."
+        return service.hoverCursorOnElement(normalizeClickTarget(query), spatialHint)
+    }
+
+    fun clickCurrentCursor(): Pair<Boolean, String> {
+        val service = MacDiveAccessibilityService.instance
+            ?: return false to "Enable MACdive Voice Control in Accessibility settings to click."
+        return service.clickAtCurrentCursor()
+    }
+
+    fun doubleTapCurrentCursor(): Pair<Boolean, String> {
+        val service = MacDiveAccessibilityService.instance
+            ?: return false to "Enable MACdive Voice Control in Accessibility settings to double tap."
+        return service.doubleTapAtCurrentCursor()
+    }
+
+    fun longPressCurrentCursor(): Pair<Boolean, String> {
+        val service = MacDiveAccessibilityService.instance
+            ?: return false to "Enable MACdive Voice Control in Accessibility settings to long press."
+        return service.longPressAtCurrentCursor()
+    }
+
+    fun clickDisambiguated(query: String, spatialHint: String? = null, roleHint: String? = null): Pair<Boolean, String> {
+        val service = MacDiveAccessibilityService.instance
+            ?: return false to "Enable MACdive Voice Control in Accessibility settings to tap buttons."
+        return when (val res = service.findElementWithDisambiguation(normalizeClickTarget(query), spatialHint, roleHint)) {
+            is com.example.service.DisambiguatedTarget.Single -> {
+                val ok = service.clickByNodeId(res.element.id)
+                ok to if (ok) "Tapping \"${res.element.label}\"." else "Could not tap \"${res.element.label}\"."
+            }
+            is com.example.service.DisambiguatedTarget.Ambiguous -> {
+                val opts = res.candidates.take(3).joinToString(", ") { "\"${it.label}\"" }
+                false to "Kaunse button pe click karun? Options: $opts"
+            }
+            com.example.service.DisambiguatedTarget.NotFound -> {
+                false to if (query.isNotBlank()) "Screen par \"$query\" nahi mila." else "Is jagah koi matching button nahi mila."
+            }
+        }
+    }
+
     fun getForegroundPackage(): String {
         val service = MacDiveAccessibilityService.instance ?: return GuardRuntimeState.foregroundPackage.value
         return service.getCurrentPackage()

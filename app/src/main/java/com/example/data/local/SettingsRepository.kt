@@ -192,9 +192,57 @@ enum class LlmProviderPreset(
     }
 }
 
+enum class SttEnginePreset(
+    val id: String,
+    val label: String,
+    val speedBadge: String,
+    val subtitle: String,
+    val requiredKeyProvider: LlmProviderPreset?,
+) {
+    ANDROID_LIVE("ANDROID_LIVE", "Android Live", "Instant • 0 MB", "Built-in streaming mic (auto Hinglish)", null),
+    GROQ_WHISPER("GROQ_WHISPER", "Groq Whisper", "~0.4s • Hinglish", "whisper-large-v3-turbo (needs Groq key)", LlmProviderPreset.GROQ),
+    OPENAI_WHISPER("OPENAI_WHISPER", "OpenAI Transcribe", "~0.8s • Hinglish", "gpt-4o-mini-transcribe (needs ChatGPT key)", LlmProviderPreset.OPENAI),
+    GEMINI_AUDIO("GEMINI_AUDIO", "Gemini Audio", "~1.0s • Hinglish", "Inline audio via your Gemini key", LlmProviderPreset.GEMINI);
+
+    companion object {
+        fun fromId(id: String?): SttEnginePreset = entries.firstOrNull { it.id == id } ?: ANDROID_LIVE
+    }
+}
+
+enum class ActionModePreset(
+    val id: String,
+    val label: String,
+    val speedBadge: String,
+) {
+    HYBRID_FAST("HYBRID_FAST", "Hybrid Fast", "<5 ms rules + AI"),
+    CLOUD_ONLY("CLOUD_ONLY", "Online Agent", "Always active GPT"),
+    LOCAL_GGUF("LOCAL_GGUF", "Local Action GGUF", "Offline GGUF");
+
+    companion object {
+        fun fromId(id: String?): ActionModePreset = entries.firstOrNull { it.id == id } ?: HYBRID_FAST
+    }
+}
+
+enum class TtsEnginePreset(
+    val id: String,
+    val label: String,
+    val speedBadge: String,
+) {
+    LOCAL_ANDROID("LOCAL_ANDROID", "Android Voice", "Instant • Offline"),
+    OPENAI_TTS("OPENAI_TTS", "OpenAI TTS", "Natural • tts-1"),
+    SILENT("SILENT", "Silent", "Text only");
+
+    companion object {
+        fun fromId(id: String?): TtsEnginePreset = entries.firstOrNull { it.id == id } ?: LOCAL_ANDROID
+    }
+}
+
 data class MacDiveSettings(
     val voiceLanguage: VoiceLanguage = VoiceLanguage.AUTO_HINGLISH,
     val activeEngine: ParserEngine = ParserEngine.OPERATOR_AGENT,
+    val sttEngine: SttEnginePreset = SttEnginePreset.ANDROID_LIVE,
+    val actionMode: ActionModePreset = ActionModePreset.HYBRID_FAST,
+    val ttsEngine: TtsEnginePreset = TtsEnginePreset.LOCAL_ANDROID,
     val ttsEnabled: Boolean = true,
     val speechRate: Float = 1.0f,
     val bankingGuardEnabled: Boolean = true,
@@ -260,6 +308,9 @@ class SettingsRepository(private val context: Context) {
         val LLM_ENCRYPTED_KEYS_JSON = stringPreferencesKey("llm_encrypted_api_keys_json")
         val LLM_PROVIDER_MODELS_JSON = stringPreferencesKey("llm_provider_models_json")
         val LLM_PROVIDER_URLS_JSON = stringPreferencesKey("llm_provider_urls_json")
+        val STT_ENGINE = stringPreferencesKey("pipeline_stt_engine")
+        val ACTION_MODE = stringPreferencesKey("pipeline_action_mode")
+        val TTS_ENGINE = stringPreferencesKey("pipeline_tts_engine")
     }
 
     val settingsFlow: Flow<MacDiveSettings> = context.macDiveDataStore.data.map { prefs ->
@@ -280,6 +331,9 @@ class SettingsRepository(private val context: Context) {
         MacDiveSettings(
             voiceLanguage = VoiceLanguage.fromId(prefs[Keys.VOICE_LANGUAGE]),
             activeEngine = ParserEngine.fromId(prefs[Keys.ACTIVE_ENGINE]),
+            sttEngine = SttEnginePreset.fromId(prefs[Keys.STT_ENGINE]),
+            actionMode = ActionModePreset.fromId(prefs[Keys.ACTION_MODE]),
+            ttsEngine = TtsEnginePreset.fromId(prefs[Keys.TTS_ENGINE]),
             ttsEnabled = prefs[Keys.TTS_ENABLED] ?: true,
             speechRate = (prefs[Keys.SPEECH_RATE] ?: 1.0f).coerceIn(0.7f, 1.6f),
             bankingGuardEnabled = prefs[Keys.BANKING_GUARD] ?: true,
@@ -308,6 +362,18 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setActiveEngine(engine: ParserEngine) {
         context.macDiveDataStore.edit { it[Keys.ACTIVE_ENGINE] = engine.id }
+    }
+
+    suspend fun setSttEngine(engine: SttEnginePreset) {
+        context.macDiveDataStore.edit { it[Keys.STT_ENGINE] = engine.id }
+    }
+
+    suspend fun setActionMode(mode: ActionModePreset) {
+        context.macDiveDataStore.edit { it[Keys.ACTION_MODE] = mode.id }
+    }
+
+    suspend fun setTtsEngine(engine: TtsEnginePreset) {
+        context.macDiveDataStore.edit { it[Keys.TTS_ENGINE] = engine.id }
     }
 
     suspend fun setTtsEnabled(enabled: Boolean) {

@@ -19,6 +19,9 @@ import com.example.core.HinglishTransliterator
 import com.example.core.PhoneMapStore
 import com.example.core.PrivacyRedactor
 import com.example.core.ScannedIconItem
+import com.example.core.agent.ContextElementRef
+import com.example.core.agent.ScreenSignature
+import com.example.core.agent.SpatialZone
 import java.util.Locale
 
 data class ScreenUiElement(
@@ -30,22 +33,56 @@ data class ScreenUiElement(
     val isScrollable: Boolean,
     val bounds: Rect,
     val resourceId: String,
+    val isSelected: Boolean = false,
+    val isChecked: Boolean = false,
+    val isFocused: Boolean = false,
+    val isEnabled: Boolean = true,
+    val spatialZone: SpatialZone = SpatialZone.MIDDLE_CENTER,
 )
 
 data class ScreenSnapshot(
     val packageName: String,
     val elements: List<ScreenUiElement>,
     val blockedByGuard: Boolean = false,
+    val isLoading: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis(),
 ) {
+    val fingerprint: String
+        get() = elements.take(18).joinToString("|") { "${it.role}:${it.label.take(20)}:${it.spatialZone.name}" }
+
+    fun toSignature(): ScreenSignature = ScreenSignature(
+        packageName = packageName,
+        fingerprint = fingerprint,
+        elementCount = elements.size,
+        isLoading = isLoading,
+        capturedAtMs = timestampMs,
+    )
+
+    fun toContextRefs(): List<ContextElementRef> = elements.map {
+        ContextElementRef(
+            nodeId = it.id,
+            label = it.label,
+            role = it.role,
+            zone = it.spatialZone,
+            centerX = it.bounds.exactCenterX(),
+            centerY = it.bounds.exactCenterY(),
+        )
+    }
+
     fun toPromptText(maxElements: Int = 36): String {
         if (blockedByGuard) return "(Blocked: protected banking/UPI app is active.)"
         if (elements.isEmpty()) return ""
-        return elements.take(maxElements).joinToString("\n") { el ->
+        val loadingTag = if (isLoading) "(Screen is loading)\n" else ""
+        return loadingTag + elements.take(maxElements).joinToString("\n") { el ->
             val tags = buildList {
                 add(el.role)
+                add(el.spatialZone.name.lowercase(Locale.ROOT).replace('_', '-'))
                 if (el.isEditable) add("editable")
                 if (el.isClickable) add("clickable")
                 if (el.isScrollable) add("scrollable")
+                if (el.isSelected) add("selected")
+                if (el.isChecked) add("checked")
+                if (el.isFocused) add("focused")
             }.joinToString(",")
             val safeLabel = PrivacyRedactor.redact(el.label.take(48))
             "[${el.id}] ($tags) \"$safeLabel\""
@@ -53,12 +90,22 @@ data class ScreenSnapshot(
     }
 }
 
+sealed interface DisambiguatedTarget {
+    data class Single(val element: ScreenUiElement, val node: AccessibilityNodeInfo) : DisambiguatedTarget
+    data class Ambiguous(val candidates: List<ScreenUiElement>) : DisambiguatedTarget
+    data object NotFound : DisambiguatedTarget
+}
+
 class MacDiveAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var lastSnapshotNodes: Map<Int, AccessibilityNodeInfo> = emptyMap()
+    @Volatile private var lastSnapshotMeta: ScreenSnapshot? = null
     @Volatile private var lastForegroundPackage: String = ""
     @Volatile private var lastContentChangeMs: Long = 0L
+    @Volatile private var lastCursorX: Float = 540f
+    @Volatile private var lastCursorY: Float = 1200f
+    @Volatile private var lastHoveredLabel: String = ""
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -234,6 +281,7 @@ class MacDiveAccessibilityService : AccessibilityService() {
             }
 
             val id = nextId++
+            val zone = computeSpatialZone(rect.exactCenterX(), rect.exactCenterY(), screenW, screenH)
             nodeMap[id] = if (node.isEditable) node else (findClickableAncestor(node) ?: node)
             elements.add(
                 ScreenUiElement(
@@ -245,12 +293,198 @@ class MacDiveAccessibilityService : AccessibilityService() {
                     isScrollable = node.isScrollable,
                     bounds = rect,
                     resourceId = resId,
+                    isSelected = node.isSelected,
+                    isChecked = node.isChecked,
+                    isFocused = node.isFocused,
+                    isEnabled = node.isEnabled,
+                    spatialZone = zone,
                 )
             )
         }
 
+        val isLoading = allNodes.any { n ->
+            n.isVisibleToUser && (
+                n.className?.toString()?.contains("ProgressBar", ignoreCase = true) == true ||
+                    n.text?.toString()?.equals("loading", ignoreCase = true) == true ||
+                    n.contentDescription?.toString()?.contains("loading", ignoreCase = true) == true
+                )
+        }
+
         lastSnapshotNodes = nodeMap
-        return ScreenSnapshot(packageName = pkg, elements = elements, blockedByGuard = false)
+        val snap = ScreenSnapshot(
+            packageName = pkg,
+            elements = elements,
+            blockedByGuard = false,
+            isLoading = isLoading,
+            timestampMs = System.currentTimeMillis(),
+        )
+        lastSnapshotMeta = snap
+        return snap
+    }
+
+    private fun computeSpatialZone(cx: Float, cy: Float, screenW: Float, screenH: Float): SpatialZone {
+        val col = when {
+            cx < screenW * 0.34f -> 0
+            cx > screenW * 0.66f -> 2
+            else -> 1
+        }
+        val row = when {
+            cy < screenH * 0.33f -> 0
+            cy > screenH * 0.66f -> 2
+            else -> 1
+        }
+        return when (row * 3 + col) {
+            0 -> SpatialZone.TOP_LEFT
+            1 -> SpatialZone.TOP_CENTER
+            2 -> SpatialZone.TOP_RIGHT
+            3 -> SpatialZone.MIDDLE_LEFT
+            4 -> SpatialZone.MIDDLE_CENTER
+            5 -> SpatialZone.MIDDLE_RIGHT
+            6 -> SpatialZone.BOTTOM_LEFT
+            7 -> SpatialZone.BOTTOM_CENTER
+            else -> SpatialZone.BOTTOM_RIGHT
+        }
+    }
+
+    fun getCurrentCursorPosition(): Triple<Float, Float, String> =
+        Triple(lastCursorX, lastCursorY, lastHoveredLabel)
+
+    /**
+     * Moves the floating pointer smoothly relative to its current coordinates.
+     */
+    fun moveCursorRelative(dx: Float, dy: Float): String {
+        val (w, h) = getScreenDimensions()
+        val nx = (lastCursorX + dx).coerceIn(32f, w - 32f)
+        val ny = (lastCursorY + dy).coerceIn(64f, h - 64f)
+        lastCursorX = nx
+        lastCursorY = ny
+        val label = when {
+            dx > 0 -> "Cursor right"
+            dx < 0 -> "Cursor left"
+            dy < 0 -> "Cursor up"
+            else -> "Cursor down"
+        }
+        CursorAgentBus.emit(CursorAgentEvent.MoveOnly(nx, ny, label, null))
+        return label
+    }
+
+    /**
+     * Resolves an element by text/spatial/role hints WITHOUT guessing when 2+ elements tie.
+     */
+    fun findElementWithDisambiguation(
+        query: String,
+        spatialHint: String? = null,
+        roleHint: String? = null,
+    ): DisambiguatedTarget {
+        val snap = captureScreenSnapshot(maxElements = 42)
+        if (snap.blockedByGuard || snap.elements.isEmpty()) return DisambiguatedTarget.NotFound
+
+        var pool = snap.elements.filter { it.isClickable || it.isEditable || it.label.length >= 2 }
+        if (!roleHint.isNullOrBlank()) {
+            val byRole = pool.filter { it.role.equals(roleHint, ignoreCase = true) }
+            if (byRole.isNotEmpty()) pool = byRole
+        }
+        if (!spatialHint.isNullOrBlank()) {
+            val hint = spatialHint.uppercase(Locale.ROOT)
+            val byZone = when (hint) {
+                "LEFT" -> pool.filter { it.spatialZone.isLeft && it.isClickable }
+                "RIGHT" -> pool.filter { it.spatialZone.isRight && it.isClickable }
+                "TOP", "UP" -> pool.filter { it.spatialZone.isTop && it.isClickable }
+                "BOTTOM", "DOWN" -> pool.filter { it.spatialZone.isBottom && it.isClickable }
+                "CENTER", "MIDDLE" -> pool.filter { it.spatialZone == SpatialZone.MIDDLE_CENTER && it.isClickable }
+                else -> emptyList()
+            }
+            if (byZone.size == 1) {
+                val el = byZone.first()
+                val node = lastSnapshotNodes[el.id] ?: return DisambiguatedTarget.NotFound
+                return DisambiguatedTarget.Single(el, node)
+            }
+            if (byZone.size > 1 && query.isBlank()) {
+                return DisambiguatedTarget.Ambiguous(byZone.take(4))
+            }
+            if (byZone.isNotEmpty()) pool = byZone
+        }
+
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) return DisambiguatedTarget.NotFound
+        val scored = pool.mapNotNull { el ->
+            val l = el.label.lowercase(Locale.ROOT)
+            val s = when {
+                l == q -> 100
+                l.startsWith(q) -> 85
+                l.contains(q) -> 70
+                else -> 0
+            } + if (el.isClickable) 10 else 0
+            if (s >= 60) el to s else null
+        }.sortedByDescending { it.second }
+
+        if (scored.isEmpty()) return DisambiguatedTarget.NotFound
+        if (scored.size >= 2 && scored[0].second == scored[1].second &&
+            !scored[0].first.label.equals(scored[1].first.label, ignoreCase = true)
+        ) {
+            return DisambiguatedTarget.Ambiguous(scored.take(4).map { it.first })
+        }
+        val winner = scored.first().first
+        val node = lastSnapshotNodes[winner.id] ?: return DisambiguatedTarget.NotFound
+        return DisambiguatedTarget.Single(winner, node)
+    }
+
+    /**
+     * Moves cursor to hover over a target element WITHOUT clicking yet.
+     */
+    fun hoverCursorOnElement(query: String, spatialHint: String? = null): Pair<Boolean, String> {
+        if (isGuardBlocking()) return false to "Blocked: protected banking/UPI app is active."
+        return when (val res = findElementWithDisambiguation(query, spatialHint)) {
+            is DisambiguatedTarget.Single -> {
+                val b = res.element.bounds
+                lastCursorX = b.exactCenterX()
+                lastCursorY = b.exactCenterY()
+                lastHoveredLabel = res.element.label
+                CursorAgentBus.emit(CursorAgentEvent.MoveOnly(lastCursorX, lastCursorY, "Hover: ${res.element.label.take(20)}", Rect(b)))
+                true to "Cursor \"${res.element.label}\" ke upar rakh diya."
+            }
+            is DisambiguatedTarget.Ambiguous -> {
+                val opts = res.candidates.take(3).joinToString(", ") { "\"${it.label}\"" }
+                false to "Kaunse button ke upar cursor rakhun? Options: $opts"
+            }
+            DisambiguatedTarget.NotFound -> false to "\"$query\" screen par nahi mila."
+        }
+    }
+
+    fun clickAtCurrentCursor(): Pair<Boolean, String> {
+        if (isGuardBlocking()) return false to "Blocked: protected banking/UPI app is active."
+        val x = lastCursorX
+        val y = lastCursorY
+        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(x, y, "Click", null))
+        val ok = dispatchTapAt(x, y)
+        return ok to if (ok) {
+            if (lastHoveredLabel.isNotBlank()) "\"$lastHoveredLabel\" par click kar diya." else "Click kar diya."
+        } else {
+            "Click dispatch nahi ho paaya."
+        }
+    }
+
+    fun doubleTapAtCurrentCursor(): Pair<Boolean, String> {
+        if (isGuardBlocking()) return false to "Blocked: protected banking/UPI app is active."
+        val x = lastCursorX
+        val y = lastCursorY
+        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(x, y, "Double tap", null))
+        val ok1 = dispatchTapAt(x, y)
+        mainHandler.postDelayed({ if (!isGuardBlocking()) dispatchTapAt(x, y) }, 110L)
+        return ok1 to if (ok1) "Double tap kar diya." else "Double tap failed."
+    }
+
+    fun longPressAtCurrentCursor(): Pair<Boolean, String> {
+        if (isGuardBlocking()) return false to "Blocked: protected banking/UPI app is active."
+        val x = lastCursorX
+        val y = lastCursorY
+        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(x, y, "Long press", null))
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 650L))
+            .build()
+        val ok = runCatching { dispatchGesture(gesture, null, mainHandler) }.getOrDefault(false)
+        return ok to if (ok) "Long press kar diya." else "Long press failed."
     }
 
     fun clickByNodeId(nodeId: Int): Boolean {
@@ -608,6 +842,9 @@ class MacDiveAccessibilityService : AccessibilityService() {
         }
         val cx = bounds.centerX().toFloat().coerceIn(24f, screenW - 24f)
         val cy = bounds.centerY().toFloat().coerceIn(24f, screenH - 24f)
+        lastCursorX = cx
+        lastCursorY = cy
+        lastHoveredLabel = label
 
         CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(cx, cy, "Tap: ${label.take(24)}", Rect(bounds)))
 

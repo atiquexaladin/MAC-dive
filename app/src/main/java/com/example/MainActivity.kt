@@ -141,6 +141,7 @@ private fun MacDiveApp(viewModel: MainViewModel) {
     val llmTestStatus by viewModel.llmTestStatus.collectAsStateWithLifecycle()
     val fetchedRemoteModels by viewModel.fetchedRemoteModels.collectAsStateWithLifecycle()
     val fetchingRemoteModels by viewModel.fetchingRemoteModels.collectAsStateWithLifecycle()
+    val lastPipelineTiming by viewModel.lastPipelineTiming.collectAsStateWithLifecycle()
 
     var micPermissionGranted by remember {
         mutableStateOf(
@@ -300,6 +301,7 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         llmTestStatus = llmTestStatus,
                         fetchedRemoteModels = fetchedRemoteModels,
                         fetchingRemoteModels = fetchingRemoteModels,
+                        lastPipelineTiming = lastPipelineTiming,
                         phoneMapSummary = phoneMapSummary,
                         onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
@@ -351,6 +353,7 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         llmTestStatus = llmTestStatus,
                         fetchedRemoteModels = fetchedRemoteModels,
                         fetchingRemoteModels = fetchingRemoteModels,
+                        lastPipelineTiming = lastPipelineTiming,
                         phoneMapSummary = phoneMapSummary,
                         onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
@@ -403,6 +406,7 @@ private fun ScreenRouter(
     llmTestStatus: String?,
     fetchedRemoteModels: Map<String, List<String>>,
     fetchingRemoteModels: Boolean,
+    lastPipelineTiming: com.example.voice.PipelineTiming?,
     phoneMapSummary: com.example.core.PhoneMapSummary,
     onImportLocalModel: () -> Unit,
     onMicTap: () -> Unit,
@@ -501,6 +505,10 @@ private fun ScreenRouter(
             onInstallHindiVoice = viewModel::openHindiVoicePackInstaller,
             onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },
             onOpenOverlaySettings = { viewModel.deviceController.openSettingsScreen("OVERLAY") },
+            lastPipelineTiming = lastPipelineTiming,
+            onSelectSttEngine = viewModel::setSttEngine,
+            onSelectActionMode = viewModel::setActionMode,
+            onSelectTtsEngine = viewModel::setTtsEngine,
             onOpenOnlineAiSettings = { viewModel.selectTab(MacDiveTab.SETTINGS) },
             bottomPadding = contentBottomPadding,
         )

@@ -168,7 +168,11 @@ fun HomeScreen(
             containerColor = SurfaceElevated,
             title = {
                 Text(
-                    text = if (pendingConfirmation is PendingConfirmation.DialCall) "Confirm Call Action" else "Confirm SMS Action",
+                    text = when (pendingConfirmation) {
+                        is PendingConfirmation.DialCall -> "Confirm Call Action"
+                        is PendingConfirmation.SendSms -> "Confirm SMS Action"
+                        is PendingConfirmation.AgentRiskyAction -> "Confirm Action"
+                    },
                     color = TextPrimary,
                 )
             },
@@ -177,6 +181,7 @@ fun HomeScreen(
                     text = when (pendingConfirmation) {
                         is PendingConfirmation.DialCall -> "Open phone dialer for ${pendingConfirmation.target.ifBlank { "a contact" }}?"
                         is PendingConfirmation.SendSms -> "Open SMS composer${if (pendingConfirmation.recipient.isNotBlank()) " to ${pendingConfirmation.recipient}" else ""}?"
+                        is PendingConfirmation.AgentRiskyAction -> pendingConfirmation.prompt
                     },
                     color = TextSecondary,
                 )
@@ -270,7 +275,7 @@ fun HomeScreen(
             ) {
                 item(key = "hero") {
                     VoiceOrbHero(
-                        isListening = voiceState.isListening,
+                        isListening = voiceState.isListening || voiceState.isTranscribing,
                         rmsNormalized = voiceState.rmsNormalized,
                         partialText = voiceState.partialText,
                         guardPaused = guardPaused,

@@ -73,10 +73,15 @@ import com.example.data.HuggingFaceRepository
 import com.example.data.InstalledLocalModel
 import com.example.data.ModelRole
 import com.example.data.RecommendedGgufModel
+import com.example.data.local.ActionModePreset
 import com.example.data.local.MacDiveSettings
 import com.example.data.local.ParserEngine
+import com.example.data.local.SttEnginePreset
+import com.example.data.local.TtsEnginePreset
 import com.example.ui.components.MacDiveSurfaceCard
 import com.example.ui.components.StatusPillBadge
+import com.example.ui.components.VoicePipelineCard
+import com.example.voice.PipelineTiming
 import com.example.ui.theme.AmberTorch
 import com.example.ui.theme.BorderStrong
 import com.example.ui.theme.BorderSubtle
@@ -138,6 +143,10 @@ fun ModelsScreen(
     onInstallHindiVoice: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    lastPipelineTiming: PipelineTiming?,
+    onSelectSttEngine: (SttEnginePreset) -> Unit,
+    onSelectActionMode: (ActionModePreset) -> Unit,
+    onSelectTtsEngine: (TtsEnginePreset) -> Unit,
     onOpenOnlineAiSettings: () -> Unit,
     bottomPadding: PaddingValues,
 ) {
@@ -262,6 +271,17 @@ fun ModelsScreen(
                         color = CyanBright,
                     )
                 }
+            }
+
+            item(key = "voice_pipeline_card") {
+                VoicePipelineCard(
+                    settings = settings,
+                    lastTiming = lastPipelineTiming,
+                    onSelectStt = onSelectSttEngine,
+                    onSelectActionMode = onSelectActionMode,
+                    onSelectTts = onSelectTtsEngine,
+                    onOpenOnlineAiSettings = onOpenOnlineAiSettings,
+                )
             }
 
             item(key = "online_ai_shortcut") {
