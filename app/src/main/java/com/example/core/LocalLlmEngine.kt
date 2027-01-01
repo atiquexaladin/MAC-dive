@@ -239,8 +239,9 @@ object LocalLlmEngine {
                 Allowed actions: OPEN_APP, CLICK_ID, CLICK, TYPE, SEARCH_YT, SEARCH_WEB, MAPS, SCROLL_DOWN, SCROLL_UP, NEXT_REEL, BACK, HOME, SCREENSHOT, TORCH_ON, TORCH_OFF, VOLUME_UP, VOLUME_DOWN, MEDIA, BRIGHTNESS, DONE.
                 Example to open an app:
                 {"action":"OPEN_APP","nodeId":null,"target":"YouTube","text":"","reply":"YouTube khol raha hoon","done":false}
-                Example when just chatting or done:
+                Example when just chatting, answering a question, or done:
                 {"action":"DONE","nodeId":null,"target":"","text":"","reply":"Haan bhai, samajh gaya!","done":true}
+                NEVER use OPEN_APP or SEARCH_WEB unless the user explicitly asked to open that app or search. If user complains or negates ("mat khol", "khud open ho raha"), ALWAYS return DONE.
                 $langRule
                 Never perform banking, UPI, OTP, or PIN actions.
             """.trimIndent() + screenBlock

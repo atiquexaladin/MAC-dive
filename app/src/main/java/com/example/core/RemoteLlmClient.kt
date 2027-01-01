@@ -118,9 +118,10 @@ object RemoteLlmClient {
             {"action":"DONE","nodeId":null,"target":"","text":"","reply":"Haan bhai, samajh gaya!","done":true}
             Rules:
             - Prefer CLICK_ID with the exact [n] integer from the screen list whenever a matching element is visible.
-            - Use OPEN_APP if you need to launch another app first.
+            - Use OPEN_APP ONLY if the user explicitly asked to open that app right now. NEVER open Google, Chrome, or YouTube unless explicitly requested.
+            - Use SEARCH_WEB ONLY if the user explicitly said "search ... on Google" / "Google pe search karo". For normal questions (weather, meaning, facts, complaints, troubleshooting), ALWAYS use "action":"DONE","done":true and answer in "reply" directly!
+            - If the user is complaining, negating (e.g. "mat khol", "khud open ho raha hai"), or just chatting, ALWAYS use "action":"DONE","done":true and give a helpful, friendly answer in "reply".
             - Use TYPE (with "text" and optional "nodeId" for the input box) to enter text; it auto-submits searches.
-            - If the user is just chatting or asking a question (not asking to tap/open/control the phone), ALWAYS use "action":"DONE","done":true and give a helpful, friendly answer in "reply".
             - Never automate banking, UPI, OTP, PIN, or payment transfers.
             - $langRule
         """.trimIndent()
@@ -133,7 +134,7 @@ object RemoteLlmClient {
             $historyBlock
 
             Current screen elements:
-            ${screenPrompt.ifBlank { "(Screen content unavailable — use OPEN_APP, SEARCH_YT, SEARCH_WEB, or reply with DONE)" }}
+            ${screenPrompt.ifBlank { "(Screen content unavailable — answer with DONE unless the user explicitly commanded opening an app or searching)" }}
         """.trimIndent()
 
         val rawResult = postCompletion(

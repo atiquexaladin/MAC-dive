@@ -233,4 +233,60 @@ class MacDiveAgentUpgradeTest {
         assertNotNull(latest)
         assertFalse(latest!!.transcript.contains("482910"))
     }
+
+    @Test
+    fun preventsUnwantedGoogleAndSearchWebLaunches() {
+        val (ctx, _) = freshContext()
+
+        val complaintsAndChat = listOf(
+            "Still yaar google and all open karen lagta hai khud hi",
+            "Google mat khol",
+            "Google kyun open ho raha hai",
+            "bar bar google khul raha hai",
+            "google",
+            "phone",
+            "aaj ka mausam batao",
+            "what is python",
+            "gold rate kya hai",
+            "gemini api key save karni hai",
+            "abhi time laga thoda",
+        )
+        for (phrase in complaintsAndChat) {
+            val intent = HinglishIntentEngine.understand(phrase, ParserEngine.OPERATOR_AGENT, ctx, true)
+            assertFalse(
+                "Must NOT open app for \"$phrase\" (got ${intent.intentType} -> ${intent.targetApp})",
+                intent.intentType == IntentType.OPEN_APP,
+            )
+            assertFalse(
+                "Must NOT launch SearchWeb for \"$phrase\" (got ${intent.intentType} -> ${intent.targetApp})",
+                intent.intentType == IntentType.SEARCH,
+            )
+            val parsed = com.example.core.CommandParser.parse(phrase, ParserEngine.OPERATOR_AGENT, true)
+            assertFalse(
+                "CommandParser must NOT return OpenSystemAssistant for \"$phrase\"",
+                parsed is com.example.core.ParsedCommand.OpenSystemAssistant,
+            )
+            assertFalse(
+                "CommandParser must NOT return SearchWeb for \"$phrase\"",
+                parsed is com.example.core.ParsedCommand.SearchWeb,
+            )
+            assertFalse(
+                "CommandParser must NOT return OpenApp for \"$phrase\"",
+                parsed is com.example.core.ParsedCommand.OpenApp,
+            )
+        }
+
+        // Explicit commands MUST still work!
+        val explicitSearch = HinglishIntentEngine.understand("google pe biryani search karo", ParserEngine.OPERATOR_AGENT, ctx, true)
+        assertEquals(IntentType.SEARCH, explicitSearch.intentType)
+        assertEquals("Web", explicitSearch.targetApp)
+
+        val explicitGoogle = HinglishIntentEngine.understand("Google kholo", ParserEngine.OPERATOR_AGENT, ctx, true)
+        assertEquals(IntentType.OPEN_APP, explicitGoogle.intentType)
+        assertEquals("Google", explicitGoogle.targetApp)
+
+        val explicitYt = HinglishIntentEngine.understand("YouTube kholo", ParserEngine.OPERATOR_AGENT, ctx, true)
+        assertEquals(IntentType.OPEN_APP, explicitYt.intentType)
+        assertEquals("YouTube", explicitYt.targetApp)
+    }
 }

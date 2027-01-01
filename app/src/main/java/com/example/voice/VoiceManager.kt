@@ -216,8 +216,8 @@ class VoiceManager(
             activeSttLabel = "Android Live",
             lastError = null,
         )
-        val preferOnDevice = !standardAvailable && onDeviceAvailable
-        scheduleCleanStart(language.localeTag, preferOnDevice, useExplicitService = false, gapMs = 160L)
+        val preferOnDevice = onDeviceAvailable
+        scheduleCleanStart(language.localeTag, preferOnDevice, useExplicitService = !preferOnDevice, gapMs = 120L)
     }
 
     /**
@@ -364,8 +364,8 @@ class VoiceManager(
                     triedStandardFallback = false
                     triedLocaleFallback = false
                     triedExplicitServiceFallback = false
-                    val preferOnDevice = !standardAvailable && onDeviceAvailable
-                    scheduleCleanStart(activeLanguage.localeTag, preferOnDevice, useExplicitService = false, gapMs = 180L)
+                    val preferOnDevice = onDeviceAvailable
+                    scheduleCleanStart(activeLanguage.localeTag, preferOnDevice, useExplicitService = !preferOnDevice, gapMs = 160L)
                 }
             }
         }
@@ -410,12 +410,17 @@ class VoiceManager(
         if (prev.isBlank()) return false
         if (isTtsSpeaking) return true
         val age = System.currentTimeMillis() - lastSpokenAtMs
-        if (age > 14_000L) return false
+        if (age > 16_000L) return false
         val cleanHeard = heard.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
         val cleanPrev = prev.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
         val hWords = cleanHeard.split(Regex("""\s+""")).filter { it.length >= 2 }.toSet()
         val pWords = cleanPrev.split(Regex("""\s+""")).filter { it.length >= 2 }.toSet()
-        if (hWords.size < 2 || pWords.isEmpty()) return false
+        if (hWords.isEmpty() || pWords.isEmpty()) return false
+        // Catch 1-word self-echoes (e.g. "Google", "Gemini", "YouTube") within 16s of speaking
+        if (hWords.size == 1) {
+            val single = hWords.first()
+            return single.length >= 4 && single in pWords
+        }
         val overlap = hWords.count { it in pWords }.toFloat() / hWords.size.toFloat()
         return overlap >= 0.45f
     }
@@ -474,7 +479,7 @@ class VoiceManager(
                     // 1. On-device pack missing -> try standard recognizer
                     if ((error == 13 || error == 12 || error == 14 || error == 11) && useOnDevice && !triedStandardFallback) {
                         triedStandardFallback = true
-                        scheduleCleanStart(localeTag, useOnDevice = false, useExplicitService = false, gapMs = 200L)
+                        scheduleCleanStart(localeTag, useOnDevice = false, useExplicitService = true, gapMs = 200L)
                         return
                     }
 
@@ -514,8 +519,10 @@ class VoiceManager(
                         consecutiveImmediateErrors++
                     }
 
-                    // 4. If inline recognizer died immediately on open, pop Android's trusted speech dialog ONCE
+                    // 4. Only pop Android's system speech dialog (Google voice overlay) if the user
+                    //    explicitly tapped the mic (NOT during continuous background auto-resume!).
                     if (!isPermission &&
+                        !handsFreeSession &&
                         !triedSystemDialogThisTap &&
                         isHardOpenError &&
                         !receivedPartialThisSession &&
@@ -592,7 +599,8 @@ class VoiceManager(
                     }
 
                     val lower = best.lowercase(Locale.ROOT)
-                    if (lower in listOf(
+                    if (com.example.core.agent.HinglishIntentEngine.isImmediateCancel(best) ||
+                        lower in listOf(
                             "mic band", "mic off", "stop listening", "sunna band",
                             "chup", "chup raho", "ruk jao",
                         )
@@ -644,8 +652,8 @@ class VoiceManager(
         } catch (e: Exception) {
             if (useOnDevice && !triedStandardFallback) {
                 triedStandardFallback = true
-                scheduleCleanStart(localeTag, useOnDevice = false, useExplicitService = false, gapMs = 200L)
-            } else if (!triedSystemDialogThisTap) {
+                scheduleCleanStart(localeTag, useOnDevice = false, useExplicitService = true, gapMs = 200L)
+            } else if (!handsFreeSession && !triedSystemDialogThisTap) {
                 triedSystemDialogThisTap = true
                 handsFreeSession = false
                 cancelScheduledResume()
@@ -825,14 +833,27 @@ class VoiceManager(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
+            // Snappier Gboard-style voice typing endpointing
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1350L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 700L)
+            // Android 13+ automatic Hinglish (Hindi + Indian English) code-mix detection (just like Gboard!)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                (localeTag.startsWith("hi", ignoreCase = true) || localeTag.equals("en-IN", ignoreCase = true))
+            ) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    arrayListOf("hi-IN", "en-IN", "en-US"),
+                )
+            }
         }
 
         /**
-         * Resolves the best installed RecognitionService component (Google App / TTS / Android System Intelligence)
-         * so OEM ROMs with broken default binding can still open a reliable mic session.
+         * Resolves the best installed RecognitionService component, prioritizing:
+         * 1. `com.google.android.tts` (Speech Recognition & Synthesis from Google — the exact engine Gboard uses!)
+         * 2. `com.google.android.as` (Android System Intelligence — fast silent on-device)
+         * 3. `com.google.android.googlequicksearchbox` (Google App — fallback only)
          */
         fun resolvePreferredRecognitionService(context: Context): ComponentName? {
             return runCatching {
@@ -846,9 +867,9 @@ class VoiceManager(
                 }
                 if (services.isEmpty()) return@runCatching null
                 val preferredPackages = listOf(
-                    "com.google.android.googlequicksearchbox",
                     "com.google.android.tts",
                     "com.google.android.as",
+                    "com.google.android.googlequicksearchbox",
                 )
                 val chosen = preferredPackages.firstNotNullOfOrNull { pkg ->
                     services.firstOrNull { it.serviceInfo?.packageName == pkg }
@@ -870,7 +891,8 @@ class VoiceManager(
             if (preferExplicitService) {
                 val comp = resolvePreferredRecognitionService(appCtx)
                 if (comp != null) {
-                    return SpeechRecognizer.createSpeechRecognizer(appCtx, comp)
+                    val explicit = runCatching { SpeechRecognizer.createSpeechRecognizer(appCtx, comp) }.getOrNull()
+                    if (explicit != null) return explicit
                 }
             }
             return SpeechRecognizer.createSpeechRecognizer(appCtx)

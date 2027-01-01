@@ -545,7 +545,7 @@ object AutonomousAgent {
             val outcome = if (parsed is ParsedCommand.Unknown && (RemoteLlmClient.isConfigured(settings) || hasAnyLocalModel(settings))) {
                 val screen = deviceController.captureScreenPrompt(32)
                 val decisionRes = askSingleDecision(settings, rawSteps[i], screen, deviceController.getForegroundPackage(), emptyList())
-                decisionRes.getOrNull()?.let { executeDecision(it, settings, deviceController) }
+                decisionRes.getOrNull()?.let { executeDecision(it, settings, deviceController, rawSteps[i]) }
                     ?: AgentOutcome(rawSteps[i], actionLabel = brain)
             } else {
                 executeParsedCommand(parsed, settings, deviceController)
@@ -630,7 +630,7 @@ object AutonomousAgent {
             CursorAgentBus.emit(CursorAgentEvent.HudStatus(runningItem.title))
             onStepProgress(runningItem)
 
-            val outcome = executeDecision(decision, settings, deviceController)
+            val outcome = executeDecision(decision, settings, deviceController, goal)
             history.add("Step $stepNum: ${decision.action} (${decision.target.ifBlank { decision.text }.ifBlank { decision.nodeId?.toString().orEmpty() }}) -> ${outcome.reply}")
             stepsList[stepsList.lastIndex] = runningItem.copy(
                 status = if (outcome.blocked) AgentStepStatus.BLOCKED else AgentStepStatus.DONE,
@@ -702,13 +702,23 @@ object AutonomousAgent {
         decision: AgentDecision,
         settings: MacDiveSettings,
         deviceController: DeviceController,
+        originalGoal: String = "",
     ): AgentOutcome {
         if (settings.bankingGuardEnabled &&
             (PrivacyRedactor.isRiskyBankingCommand(decision.target) || PrivacyRedactor.isRiskyBankingCommand(decision.text))
         ) {
             return AgentOutcome("Blocked by banking safety guard.", blocked = true, actionLabel = "GUARD")
         }
-        val msg = when (decision.action.uppercase(Locale.ROOT)) {
+        val actUpper = decision.action.uppercase(Locale.ROOT)
+        // Runtime safety belt: never launch Google, browsers, or apps when user is complaining or negating
+        if (originalGoal.isNotBlank() &&
+            CommandParser.isComplaintOrNegationPhrase(originalGoal) &&
+            actUpper in setOf("OPEN_APP", "SEARCH_WEB", "SEARCH_YT", "MAPS")
+        ) {
+            val safe = decision.reply.ifBlank { "Theek hai bhai, koi app ya Google open nahi kar raha hoon." }
+            return AgentOutcome(reply = safe, actionLabel = "CHAT")
+        }
+        val msg = when (actUpper) {
             "OPEN_APP" -> {
                 HinglishAssistantBrain.lastOpenedApp = decision.target
                 deviceController.openAppWithLiveCursor(decision.target)

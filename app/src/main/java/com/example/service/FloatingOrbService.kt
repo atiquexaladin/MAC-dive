@@ -59,13 +59,18 @@ import com.example.core.HindiSpeechFormatter
 import com.example.core.HinglishTransliterator
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
+import com.example.core.SecureKeyStore
 import com.example.data.MacDiveRepository
+import com.example.data.local.LlmProviderPreset
 import com.example.data.local.MacDiveDatabase
 import com.example.data.local.SettingsRepository
+import com.example.data.local.SttEnginePreset
 import com.example.data.local.VoiceLanguage
+import com.example.voice.CloudVoiceClient
 import com.example.voice.VoiceManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
@@ -106,6 +111,9 @@ class FloatingOrbService : Service() {
     private var directReceivedPartial = false
     private var consecutiveHardErrors = 0
     private var activeLocaleTag = "hi-IN"
+    private var cloudListenJob: Job? = null
+    @Volatile private var cloudCancelFlag: Boolean = false
+    @Volatile private var isManualTapSession: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -344,12 +352,17 @@ class FloatingOrbService : Service() {
         if (prev.isBlank()) return false
         val age = System.currentTimeMillis() - lastSpokenAtMs
         if (isTtsSpeaking) return true
-        if (age > 14_000L) return false
+        if (age > 16_000L) return false
         val cleanHeard = heard.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
         val cleanPrev = prev.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
         val hWords = cleanHeard.split(Regex("""\s+""")).filter { it.length >= 2 }.toSet()
         val pWords = cleanPrev.split(Regex("""\s+""")).filter { it.length >= 2 }.toSet()
-        if (hWords.size < 2 || pWords.isEmpty()) return false
+        if (hWords.isEmpty() || pWords.isEmpty()) return false
+        // Catch 1-word self-echoes (e.g. speaker says "Google" or "Gemini" and mic hears just that word)
+        if (hWords.size == 1) {
+            val single = hWords.first()
+            return single.length >= 4 && single in pWords
+        }
         val overlap = hWords.count { it in pWords }.toFloat() / hWords.size.toFloat()
         return overlap >= 0.45f
     }
@@ -359,9 +372,9 @@ class FloatingOrbService : Service() {
         pendingRearmRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
             if (!stopRequested && handsFreeActive && continuousEnabled && !isGuardActive() && !isTtsSpeaking &&
-                !directActive && !VoiceCaptureActivity.isCaptureActive
+                !directActive && cloudListenJob?.isActive != true && !VoiceCaptureActivity.isCaptureActive
             ) {
-                startDirectOrFallbackCapture(nextStreak)
+                startDirectOrFallbackCapture(nextStreak, isManualTap = false)
             }
         }
         pendingRearmRunnable = runnable
@@ -369,7 +382,7 @@ class FloatingOrbService : Service() {
     }
 
     private fun startOrResumeHandsFree() {
-        if (directActive || VoiceCaptureActivity.isCaptureActive) {
+        if (directActive || cloudListenJob?.isActive == true || VoiceCaptureActivity.isCaptureActive) {
             stopRequested = true
             handsFreeActive = false
             cancelPendingRearm()
@@ -381,10 +394,11 @@ class FloatingOrbService : Service() {
         consecutiveHardErrors = 0
         handsFreeActive = continuousEnabled
         cancelPendingRearm()
-        startDirectOrFallbackCapture(0)
+        startDirectOrFallbackCapture(0, isManualTap = true)
     }
 
-    private fun startDirectOrFallbackCapture(silentStreak: Int = 0) {
+    private fun startDirectOrFallbackCapture(silentStreak: Int = 0, isManualTap: Boolean = false) {
+        isManualTapSession = isManualTap
         // Ensure in-app VoiceManager releases the mic so both never contend
         VoiceManager.stopActiveIfAny()
 
@@ -402,23 +416,121 @@ class FloatingOrbService : Service() {
             return
         }
 
-        val hasStandard = SpeechRecognizer.isRecognitionAvailable(this)
-        val hasOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)
-
-        if (!hasStandard && !hasOnDevice) {
-            launchIsolatedVoiceCapture(silentStreak)
-            return
-        }
-
         // Upgrade foreground service type dynamically to include microphone if API 34+
         ensureForegroundNotificationWithMicIfPermitted()
 
-        directTriedStandard = false
-        directTriedLocale = false
-        directTriedExplicit = false
-        val preferOnDevice = !hasStandard && hasOnDevice
-        scheduleDirectStart(activeLocaleTag, preferOnDevice, useExplicit = false, gapMs = 120L, silentStreak = silentStreak)
+        // 1. Honor the user's selected fast Cloud STT engine (Groq Whisper / OpenAI Whisper / Gemini Audio)
+        //    if configured — bypasses Google App completely and delivers super-accurate Hinglish!
+        serviceScope.launch {
+            val s = settingsRepository.settingsFlow.first()
+            val sttPreset = s.sttEngine
+            val sttKey = sttPreset.requiredKeyProvider?.let { provider ->
+                SecureKeyStore.decrypt(s.encryptedKeyFor(provider))
+            }.orEmpty()
+            if (sttPreset != SttEnginePreset.ANDROID_LIVE && sttKey.isNotBlank()) {
+                val geminiModel = s.savedModelFor(LlmProviderPreset.GEMINI)
+                    .takeIf { it.isNotBlank() } ?: "gemini-3.8-flash"
+                startCloudSttOverlayCapture(
+                    engine = sttPreset,
+                    apiKey = sttKey,
+                    geminiModelId = geminiModel,
+                    language = s.voiceLanguage,
+                    silentStreak = silentStreak,
+                    isManualTap = isManualTap,
+                )
+                return@launch
+            }
+
+            // 2. Local Android speech — prioritize On-Device + Google Speech Services (`com.google.android.tts`),
+            //    the exact same fast silent engine Gboard uses!
+            val hasStandard = SpeechRecognizer.isRecognitionAvailable(this@FloatingOrbService)
+            val hasOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this@FloatingOrbService) }.getOrDefault(false)
+
+            if (!hasStandard && !hasOnDevice) {
+                launchIsolatedVoiceCapture(silentStreak, allowSystemDialog = isManualTap)
+                return@launch
+            }
+
+            directTriedStandard = false
+            directTriedLocale = false
+            directTriedExplicit = false
+            val preferOnDevice = hasOnDevice
+            scheduleDirectStart(activeLocaleTag, preferOnDevice, useExplicit = !preferOnDevice, gapMs = 100L, silentStreak = silentStreak)
+        }
+    }
+
+    private fun startCloudSttOverlayCapture(
+        engine: SttEnginePreset,
+        apiKey: String,
+        geminiModelId: String,
+        language: VoiceLanguage,
+        silentStreak: Int,
+        isManualTap: Boolean,
+    ) {
+        if (stopRequested || isGuardActive()) return
+        stopDirectCapture()
+        cloudCancelFlag = false
+        directActive = true
+        updateHud("Sun raha (${engine.label.substringBefore(' ')})…", isListening = true, isBlocked = false)
+        cursorView?.wakeIdle("Boliye…")
+        cloudListenJob = serviceScope.launch {
+            val wav = CloudVoiceClient.recordUtteranceWav(
+                isCancelled = { cloudCancelFlag || stopRequested || isGuardActive() },
+                onRmsNormalized = {},
+            )
+            if (cloudCancelFlag || stopRequested) {
+                directActive = false
+                return@launch
+            }
+            if (wav == null) {
+                directActive = false
+                if (handsFreeActive && continuousEnabled && !stopRequested && !isGuardActive() && silentStreak < 3) {
+                    scheduleVoiceRearm(900L, silentStreak + 1)
+                } else {
+                    handsFreeActive = false
+                    updateHud("Tap mic to speak", isListening = false, isBlocked = false)
+                }
+                return@launch
+            }
+
+            updateHud("Samajh raha hoon…", isListening = false, isBlocked = false)
+            val res = CloudVoiceClient.transcribe(
+                engine = engine,
+                wavBytes = wav,
+                apiKey = apiKey,
+                geminiModelId = geminiModelId,
+                language = language,
+            )
+            directActive = false
+            if (cloudCancelFlag || stopRequested) return@launch
+            res.fold(
+                onSuccess = { tr ->
+                    val spoken = HinglishTransliterator.toHinglish(tr.text.trim())
+                    if (spoken.isNotEmpty()) {
+                        CursorAgentBus.emit(CursorAgentEvent.LiveTranscript(userText = spoken, isListening = false))
+                        executeOverlayCommand(spoken)
+                    } else if (handsFreeActive && continuousEnabled && !stopRequested && !isGuardActive()) {
+                        scheduleVoiceRearm(800L, silentStreak + 1)
+                    } else {
+                        updateHud("Ready", isListening = false, isBlocked = false)
+                    }
+                },
+                onFailure = {
+                    // Graceful local fallback to Gboard-style on-device / TTS recognizer
+                    val hasOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this@FloatingOrbService) }.getOrDefault(false)
+                    if (hasOnDevice || SpeechRecognizer.isRecognitionAvailable(this@FloatingOrbService)) {
+                        directTriedStandard = false
+                        directTriedLocale = false
+                        directTriedExplicit = false
+                        scheduleDirectStart(activeLocaleTag, hasOnDevice, useExplicit = !hasOnDevice, gapMs = 150L, silentStreak = silentStreak)
+                    } else {
+                        launchIsolatedVoiceCapture(silentStreak, allowSystemDialog = isManualTap)
+                    }
+                },
+            )
+        }
     }
 
     private fun scheduleDirectStart(
@@ -484,7 +596,7 @@ class FloatingOrbService : Service() {
                         if (expectedGen != directSessionGen) return
                         if ((error == 13 || error == 12 || error == 14 || error == 11) && useOnDevice && !directTriedStandard) {
                             directTriedStandard = true
-                            scheduleDirectStart(localeTag, useOnDevice = false, useExplicit = false, gapMs = 200L, silentStreak = silentStreak)
+                            scheduleDirectStart(localeTag, useOnDevice = false, useExplicit = true, gapMs = 200L, silentStreak = silentStreak)
                             return
                         }
                         if ((error == 13 || error == 12) && !directTriedLocale) {
@@ -521,7 +633,7 @@ class FloatingOrbService : Service() {
                             consecutiveHardErrors < 1
                         ) {
                             consecutiveHardErrors++
-                            launchIsolatedVoiceCapture(silentStreak)
+                            launchIsolatedVoiceCapture(silentStreak, allowSystemDialog = isManualTapSession)
                             return
                         }
 
@@ -587,11 +699,14 @@ class FloatingOrbService : Service() {
         } catch (_: Exception) {
             directActive = false
             destroyDirectRecognizer()
-            launchIsolatedVoiceCapture(silentStreak)
+            launchIsolatedVoiceCapture(silentStreak, allowSystemDialog = isManualTapSession)
         }
     }
 
     private fun stopDirectCapture() {
+        cloudCancelFlag = true
+        cloudListenJob?.cancel()
+        cloudListenJob = null
         directSessionGen++
         pendingDirectStartRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingDirectStartRunnable = null
@@ -608,7 +723,7 @@ class FloatingOrbService : Service() {
         }
     }
 
-    private fun launchIsolatedVoiceCapture(silentStreak: Int = 0) {
+    private fun launchIsolatedVoiceCapture(silentStreak: Int = 0, allowSystemDialog: Boolean = false) {
         if (isTtsSpeaking) {
             runCatching { textToSpeech?.stop() }
             isTtsSpeaking = false
@@ -619,6 +734,7 @@ class FloatingOrbService : Service() {
                 Intent.FLAG_ACTIVITY_NO_ANIMATION or
                 Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
             putExtra(VoiceCaptureActivity.EXTRA_SILENT_STREAK, silentStreak)
+            putExtra(VoiceCaptureActivity.EXTRA_ALLOW_SYSTEM_DIALOG, allowSystemDialog)
         }
         runCatching { startActivity(cap) }
     }
@@ -638,7 +754,8 @@ class FloatingOrbService : Service() {
         showTranscriptOverlay(userText = userLog, replyText = "", autoHideMs = null)
 
         val lowerRaw = rawText.trim().lowercase(Locale.ROOT)
-        if (lowerRaw in listOf(
+        if (com.example.core.agent.HinglishIntentEngine.isImmediateCancel(rawText) ||
+            lowerRaw in listOf(
                 "chup", "chup raho", "chup ho ja", "stop talking", "ruk jao", "bas",
                 "bas kar", "shant", "be quiet", "stop listening", "auto mic band",
                 "sunna band", "mic band", "माइक बंद", "सुनना बंद", "चुप रहो", "रुक जाओ",
@@ -646,6 +763,8 @@ class FloatingOrbService : Service() {
         ) {
             stopRequested = true
             handsFreeActive = false
+            shouldRearmAfterTts = false
+            cancelPendingRearm()
             stopDirectCapture()
             AutonomousAgent.cancel()
             runCatching { textToSpeech?.stop() }
@@ -711,6 +830,12 @@ class FloatingOrbService : Service() {
                     }
                     lastReply = outcome.reply
                     lastBlocked = outcome.blocked
+                    if (outcome.taskState == com.example.core.agent.AgentTaskState.CANCELLED ||
+                        outcome.requiresConfirmation
+                    ) {
+                        stopRequested = true
+                        handsFreeActive = false
+                    }
                 } finally {
                     cursorView?.setAgentBorderActive(false)
                 }
@@ -744,9 +869,8 @@ class FloatingOrbService : Service() {
             lastSpokenAtMs = System.currentTimeMillis()
             isTtsSpeaking = true
             speakOut(lastReply, s.voiceLanguage, s.speechRate, true)
-            if (allowAutoRearm) {
-                scheduleVoiceRearm(9_000L, 0)
-            }
+            // Rearm happens cleanly in UtteranceProgressListener.onDone / onError so mic never
+            // steals audio while MACdive is still speaking!
         } else if (allowAutoRearm) {
             scheduleVoiceRearm(950L, 0)
         }

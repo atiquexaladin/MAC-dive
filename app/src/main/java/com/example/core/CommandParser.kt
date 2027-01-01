@@ -64,19 +64,25 @@ object CommandParser {
             )
         }
 
+        // 1b. Detect complaints, negations, or meta-questions about unwanted actions
+        //     (e.g. "google kyun open ho raha hai", "google mat khol", "still yaar google khul raha").
+        val isComplaintOrNegation = isComplaintOrNegationPhrase(lower)
+
         // 2. Help / What can you do
         if (lower == "help" || lower.contains("kya kar sakte") || lower.contains("kya kar sakta") ||
             lower.contains("commands") || lower.contains("madad") || lower.contains("kaise use")
         ) {
             return ParsedCommand.Help(
-                "Try: \"YouTube khol de\", \"skip ad\", \"like maar\", \"thoda neeche\", \"isme likh biryani\", \"screen pe kya hai\", \"wapis ja\", ya \"phone ai\"."
+                "Try: \"YouTube khol de\", \"skip ad\", \"like maar\", \"thoda neeche\", \"isme likh biryani\", \"screen pe kya hai\", \"wapis ja\", ya \"phone assistant kholo\"."
             )
         }
 
-        // 2a. Hand off to phone's built-in AI Assistant (Gemini / Google Assistant / System Voice)
-        if (lower.contains("phone ai") || lower.contains("system ai") || lower.contains("ask ai") ||
-            lower.contains("ask gemini") || lower.contains("open gemini") || lower.contains("system assistant") ||
-            lower.contains("gemini kholo")
+        // 2a. Hand off to phone's built-in AI Assistant ONLY on explicit open commands
+        //     (never on casual chat mentioning "gemini" API keys, models, or "ask ai").
+        if (!isComplaintOrNegation &&
+            (lower.contains("open phone ai") || lower.contains("phone assistant kholo") ||
+                lower.contains("open system assistant") || lower.contains("google assistant kholo") ||
+                lower.contains("open google assistant") || lower == "phone ai" || lower == "system assistant")
         ) {
             return ParsedCommand.OpenSystemAssistant
         }
@@ -159,7 +165,7 @@ object CommandParser {
             lower.contains("search box") || lower.contains("search bar") ||
             lower == "click search" || lower == "tap search" || lower == "search dabao" ||
             lower == "search daba" || lower == "search click" || lower == "search tap"
-        if (!isButtonClickPhrase) {
+        if (!isButtonClickPhrase && !isComplaintOrNegation) {
             parseSearchOrPlayCommand(text, lower)?.let { return it }
         }
 
@@ -372,7 +378,9 @@ object CommandParser {
 
         // 18. Open App ("YouTube khol", "YouTube khol de", "युटुब ओपन कर", "WhatsApp chalu karo", "open camera")
         val openIntentRegex = Regex("""(?i)\b(open|kholo|khol|chalao|chalu|launch|start)\b""")
-        if (openIntentRegex.containsMatchIn(lower) || lower.contains("pe ja") || lower.contains("par ja")) {
+        if (!isComplaintOrNegation &&
+            (openIntentRegex.containsMatchIn(lower) || lower.contains("pe ja") || lower.contains("par ja"))
+        ) {
             val cleanedApp = text.replace(
                 Regex("(?i)\\b(open|kholo|khol|chalao|chalu|launch|start|karo|kar|de|do|pe|par|ja|jao|app|please|zara|bhai|yaar|mujhe|mera|meri)\\b"),
                 ""
@@ -383,59 +391,81 @@ object CommandParser {
                     c.contains("model") || c.contains("upload") || c.contains("download") ||
                     c.contains("unlimited") || c.contains("मॉडल") || c.contains("अपलोड") ||
                     c.contains("अनलिमिटेड") || c.contains("करके") || c.contains("samajh") ||
-                    c.contains("dobara") || c.contains("search")
+                    c.contains("dobara") || c.contains("search") || c.contains("api") ||
+                    c.contains("key") || c.contains("error") || c.contains("bug") ||
+                    c.contains("and all") || c.contains("sab") || c.contains("kuch") ||
+                    c.contains("karne") || c.contains("karen") || c.contains("lagta") ||
+                    c.contains("ho raha") || c.contains("ho rha")
             }
             if (words.size in 1..3 && !looksLikeSentence) {
                 return ParsedCommand.OpenApp(resolveAppAlias(cleanedApp))
             }
         }
 
-        // 19. Direct well-known app name spoken alone ("youtube", "whatsapp", "insta", "camera")
-        val quickApps = mapOf(
-            "youtube studio" to "YouTube Studio", "yt studio" to "YouTube Studio",
-            "youtube music" to "YouTube Music", "yt music" to "YouTube Music",
-            "youtube" to "YouTube", "yt" to "YouTube",
-            "google" to "Google",
-            "whatsapp" to "WhatsApp", "wp" to "WhatsApp",
-            "instagram" to "Instagram", "insta" to "Instagram",
-            "facebook" to "Facebook", "fb" to "Facebook",
-            "chrome" to "Chrome",
-            "camera" to "Camera", "cam" to "Camera",
-            "calculator" to "Calculator", "calc" to "Calculator",
-            "maps" to "Maps",
-            "spotify" to "Spotify",
-            "gmail" to "Gmail",
-            "settings" to "Settings",
-            "photos" to "Photos",
-            "gallery" to "Gallery",
-            "telegram" to "Telegram",
-            "play store" to "Play Store",
-            "capcut" to "CapCut",
-            "bgmi" to "BGMI",
-            "pubg" to "PUBG",
-            "free fire" to "Free Fire",
-            "vn" to "VN",
-            "kinemaster" to "KineMaster",
-            "snapseed" to "Snapseed",
-            "picsart" to "PicsArt",
-            "meesho" to "Meesho",
-            "flipkart" to "Flipkart",
-            "amazon" to "Amazon",
-            "clock" to "Clock",
-            "phone" to "Phone",
-        )
-        quickApps[lower]?.let { return ParsedCommand.OpenApp(it) }
-        quickApps[lower.removeSuffix(" app").trim()]?.let { return ParsedCommand.OpenApp(it) }
+        // 19. Direct well-known app name spoken alone ("youtube", "whatsapp", "insta", "camera").
+        //     NOTE: Ambiguous/high-echo single words like "google" and "phone" are intentionally
+        //     excluded here so ambient speech or TTS echo never pops Google by itself.
+        if (!isComplaintOrNegation) {
+            val quickApps = mapOf(
+                "youtube studio" to "YouTube Studio", "yt studio" to "YouTube Studio",
+                "youtube music" to "YouTube Music", "yt music" to "YouTube Music",
+                "youtube" to "YouTube", "yt" to "YouTube",
+                "whatsapp" to "WhatsApp", "wp" to "WhatsApp",
+                "instagram" to "Instagram", "insta" to "Instagram",
+                "facebook" to "Facebook", "fb" to "Facebook",
+                "chrome" to "Chrome",
+                "camera" to "Camera", "cam" to "Camera",
+                "calculator" to "Calculator", "calc" to "Calculator",
+                "maps" to "Maps",
+                "spotify" to "Spotify",
+                "gmail" to "Gmail",
+                "settings" to "Settings",
+                "photos" to "Photos",
+                "gallery" to "Gallery",
+                "telegram" to "Telegram",
+                "play store" to "Play Store",
+                "capcut" to "CapCut",
+                "bgmi" to "BGMI",
+                "pubg" to "PUBG",
+                "free fire" to "Free Fire",
+                "vn" to "VN",
+                "kinemaster" to "KineMaster",
+                "snapseed" to "Snapseed",
+                "picsart" to "PicsArt",
+                "meesho" to "Meesho",
+                "flipkart" to "Flipkart",
+                "amazon" to "Amazon",
+                "clock" to "Clock",
+            )
+            quickApps[lower]?.let { return ParsedCommand.OpenApp(it) }
+            quickApps[lower.removeSuffix(" app").trim()]?.let { return ParsedCommand.OpenApp(it) }
+        }
 
         return ParsedCommand.Unknown(trimmed)
+    }
+
+    /**
+     * Returns true when the user is negating an action, complaining about unwanted app launches,
+     * or asking a meta-question about why something is happening (e.g. "Google mat khol",
+     * "Still yaar google and all open karen lagta hai khud hi", "bar bar google khul raha hai").
+     */
+    fun isComplaintOrNegationPhrase(rawOrLower: String): Boolean {
+        val l = rawOrLower.lowercase(Locale.ROOT)
+        return Regex(
+            """(?i)\b(mat|nahi|nhi|naa|dont|don't|never|kyun|kyu|why|khud|apne\s+aap|baar\s*baar|bar\s*bar|again\s+and\s+again|ho\s+raha|ho\s+rha|kar\s+raha|kar\s+rha|khul\s+raha|khul\s+rha|open\s+kar\s+raha|open\s+karen\s+lagta|karne\s+lagta|lagta\s+hai|problem|issue|galat|galti|bug|glitch|still|keeps\s+opening|keep\s+opening|stop\s+opening)\b"""
+        ).containsMatchIn(l)
     }
 
     private fun parseSearchOrPlayCommand(text: String, lower: String): ParsedCommand? {
         val hasYouTube = lower.contains("youtube") || lower.contains(" yt ") || lower.startsWith("yt ") || lower.endsWith(" yt")
         val hasMaps = lower.contains("maps") || lower.contains("rasta") || lower.contains("directions") || lower.contains("navigate")
-        val hasSearchVerb = Regex("""(?i)\b(search|find|dhundho|dhundo|dhundh|dhund|dhoondo|dhoond|khojo|khoj|lookup|google)\b""").containsMatchIn(lower) ||
-            lower.contains("pata karo") || lower.contains("pata lagao") || lower.contains("look up")
-        val hasPlayVerb = Regex("""(?i)\b(play|bajao|baja|sunao|lagao|laga)\b""").containsMatchIn(lower)
+        // Strict web search verbs only — NEVER treat bare word "google" or "find" as a browser search command!
+        val hasExplicitSearchVerb = Regex("""(?i)\b(search|dhundho|dhundo|dhoondo|khojo|google\s+karo|google\s+kar)\b""").containsMatchIn(lower) ||
+            Regex("""(?i)\b(google|chrome|browser)\s+(pe|par|per|mein|me|on)\b.*\b(search|dhund|khoj|dekho)\b""").containsMatchIn(lower) ||
+            Regex("""(?i)\bsearch\b.*\b(on|pe|par|in)\s+(google|chrome|web|browser)\b""").containsMatchIn(lower)
+        // Strict play verbs — avoid bare "laga" which matches casual Hinglish like "time laga" or "open karne lagta hai"!
+        val hasPlayVerb = Regex("""(?i)\b(play|bajao|baja|sunao)\b""").containsMatchIn(lower) ||
+            Regex("""(?i)\b(song|gaana|gana|gaane|music|video)\s+lagao\b""").containsMatchIn(lower)
         val hasMusicOrVideoHint = Regex("""(?i)\b(song|songs|gaana|gana|gaane|music|video|videos|reel|reels|trailer|news|movie)\b""").containsMatchIn(lower)
 
         val fillerWords = Regex(
@@ -443,19 +473,18 @@ object CommandParser {
         )
 
         // A) Maps / Navigation search
-        if (hasMaps && (hasSearchVerb || lower.startsWith("navigate") || lower.contains("rasta") || lower.contains("directions") || lower.contains("pe ") || lower.contains("par ") || lower.contains("to "))) {
+        if (hasMaps && (hasExplicitSearchVerb || lower.startsWith("navigate") || lower.contains("rasta") || lower.contains("directions") || lower.contains("pe ") || lower.contains("par ") || lower.contains("to "))) {
             val dest = text.replace(fillerWords, " ").replace(Regex("""\s+"""), " ").trim()
             if (dest.isNotEmpty()) return ParsedCommand.Navigate(dest)
             return ParsedCommand.OpenApp("Maps")
         }
 
         // B) YouTube search / play
-        if (hasYouTube && (hasSearchVerb || hasPlayVerb || hasMusicOrVideoHint ||
+        if (hasYouTube && (hasExplicitSearchVerb || hasPlayVerb || hasMusicOrVideoHint ||
                 lower.contains("chalao") || lower.contains("chala") || lower.contains("dikhao") ||
                 lower.contains("pe ") || lower.contains("par ") || lower.contains("per ") ||
                 lower.contains("mein ") || lower.contains("me "))
         ) {
-            // Keep music/video descriptor words (e.g. "arijit singh song") for richer YouTube results!
             val ytStrip = Regex(
                 """(?i)\b(youtube|yt|on|in|for|pe|par|per|mein|me|mai|search|find|dhundho|dhundo|dhundh|dhund|dhoondo|dhoond|khojo|khoj|play|bajao|baja|sunao|chalao|chala|lagao|laga|dikhao|dikha|karo|kar|karna|kardo|karde|kholo|khol|open|karke|de|do|please|zara|bhai|yaar|mujhe)\b"""
             )
@@ -464,8 +493,8 @@ object CommandParser {
             return ParsedCommand.OpenApp("YouTube")
         }
 
-        // C) Direct play/song/video request without explicitly saying "YouTube" ("play kesariya", "arijit singh gaana bajao")
-        if (hasPlayVerb || (hasMusicOrVideoHint && (lower.contains("dikhao") || lower.contains("chalao") || lower.contains("sunao") || hasSearchVerb))) {
+        // C) Direct play/song/video request without explicitly saying "YouTube"
+        if (hasPlayVerb || (hasMusicOrVideoHint && (lower.contains("dikhao") || lower.contains("chalao") || lower.contains("sunao") || hasExplicitSearchVerb))) {
             val q = text.replace(
                 Regex("""(?i)\b(play|bajao|baja|sunao|chalao|chala|lagao|laga|dikhao|dikha|search|find|dhundho|dhundo|khojo|karo|kar|kardo|karde|de|do|please|zara|bhai|yaar|mujhe|ek|ko|pe|par|mein|me)\b"""),
                 " "
@@ -475,22 +504,13 @@ object CommandParser {
             }
         }
 
-        // D) General Web / Google search — catches prefix ("search biryani"), infix ("google pe weather"),
-        // AND suffix ("biryani search", "biryani search karo", "virat kohli dhundho", "weather khojo")!
-        if (hasSearchVerb && !lower.contains("button")) {
+        // D) Explicit Web / Google search ONLY when the user explicitly asks to search
+        //    (e.g., "google pe biryani search karo", "search weather on google", "virat kohli dhundho").
+        //    General questions like "aaj ka mausam batao" or "what is python" stay inside MACdive
+        //    so the active AI model (Gemini/ChatGPT/etc.) answers directly instead of opening Google!
+        if (hasExplicitSearchVerb && !lower.contains("button")) {
             val q = text.replace(fillerWords, " ").replace(Regex("""\s+"""), " ").trim()
             if (q.isNotEmpty()) return ParsedCommand.SearchWeb(q)
-        }
-
-        // E) Natural Hinglish question/info search ("aaj ka mausam batao", "gold rate kya hai", "cricket score dikhao")
-        if (Regex("""(?i)\b(mausam|weather|news|khabar|score|price|rate|recipe|meaning|matlab|who is|what is|kaise banate|kahan hai)\b""").containsMatchIn(lower) &&
-            !lower.contains("time") && !lower.contains("battery") && !lower.contains("screen")
-        ) {
-            val q = text.replace(
-                Regex("""(?i)\b(google|pe|par|mein|me|batao|bata|dikhao|dikha|karo|kar|de|do|please|zara|bhai|yaar|mujhe)\b"""),
-                " "
-            ).replace(Regex("""\s+"""), " ").trim()
-            if (q.length >= 3) return ParsedCommand.SearchWeb(q)
         }
 
         return null

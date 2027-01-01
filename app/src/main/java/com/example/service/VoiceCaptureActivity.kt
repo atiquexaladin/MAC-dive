@@ -41,6 +41,7 @@ class VoiceCaptureActivity : ComponentActivity() {
     private var sessionGen = 0
 
     private var silentStreak = 0
+    private var allowSystemDialog = false
     private var currentLocaleTag = "hi-IN"
     private var usingOnDevice = false
     private var triedStandardFallback = false
@@ -78,6 +79,7 @@ class VoiceCaptureActivity : ComponentActivity() {
         }
         isCaptureActive = true
         silentStreak = intent?.getIntExtra(EXTRA_SILENT_STREAK, 0) ?: 0
+        allowSystemDialog = intent?.getBooleanExtra(EXTRA_ALLOW_SYSTEM_DIALOG, false) ?: false
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
@@ -96,11 +98,17 @@ class VoiceCaptureActivity : ComponentActivity() {
             val lang = SettingsRepository(applicationContext).settingsFlow.first().voiceLanguage
             currentLocaleTag = lang.localeTag
             if (!hasStandard && !hasOnDevice) {
-                launchSystemSpeechDialog(currentLocaleTag)
+                if (allowSystemDialog) {
+                    launchSystemSpeechDialog(currentLocaleTag)
+                } else {
+                    CursorAgentBus.emit(CursorAgentEvent.HudStatus("Tap mic to speak", isListening = false))
+                    notifyCaptureEnded(wasSilent = false, needsBackoff = true, stopAll = true)
+                    closeSilently()
+                }
                 return@launch
             }
-            val preferOnDevice = !hasStandard && hasOnDevice
-            scheduleCleanStart(currentLocaleTag, preferOnDevice, useExplicitService = false, gapMs = 80L)
+            val preferOnDevice = hasOnDevice
+            scheduleCleanStart(currentLocaleTag, preferOnDevice, useExplicitService = !preferOnDevice, gapMs = 80L)
         }
     }
 
@@ -164,7 +172,7 @@ class VoiceCaptureActivity : ComponentActivity() {
                         val isLangOrPackIssue = error == 13 || error == 12 || error == 14 || error == 11
                         if (isLangOrPackIssue && usingOnDevice && !triedStandardFallback) {
                             triedStandardFallback = true
-                            scheduleCleanStart(localeTag, onDevice = false, useExplicitService = false, gapMs = 200L)
+                            scheduleCleanStart(localeTag, onDevice = false, useExplicitService = true, gapMs = 200L)
                             return
                         }
                         if ((error == 13 || error == 12) && !triedLocaleFallback) {
@@ -191,9 +199,10 @@ class VoiceCaptureActivity : ComponentActivity() {
                             }
                         }
 
-                        // If inline recognizer immediately failed on open without ever hearing speech,
-                        // fall back ONCE to Android's trusted system speech dialog so the mic actually works.
-                        if (error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS &&
+                        // Only pop Android's system speech dialog (Google voice overlay) when the
+                        // user explicitly tapped the mic — NEVER during background continuous re-arm!
+                        if (allowSystemDialog &&
+                            error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS &&
                             isHardOpenError &&
                             !receivedReadyThisSession &&
                             !receivedPartialThisSession &&
@@ -268,8 +277,8 @@ class VoiceCaptureActivity : ComponentActivity() {
         } catch (_: Exception) {
             if (onDevice && !triedStandardFallback) {
                 triedStandardFallback = true
-                scheduleCleanStart(localeTag, onDevice = false, useExplicitService = false, gapMs = 200L)
-            } else if (!launchedSystemDialog) {
+                scheduleCleanStart(localeTag, onDevice = false, useExplicitService = true, gapMs = 200L)
+            } else if (allowSystemDialog && !launchedSystemDialog) {
                 launchSystemSpeechDialog(localeTag)
             } else {
                 CursorAgentBus.emit(CursorAgentEvent.HudStatus("Mic retry…", isListening = false))
@@ -368,6 +377,7 @@ class VoiceCaptureActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_SILENT_STREAK = "extra_silent_streak"
+        const val EXTRA_ALLOW_SYSTEM_DIALOG = "extra_allow_system_dialog"
         @Volatile var isCaptureActive: Boolean = false
     }
 }

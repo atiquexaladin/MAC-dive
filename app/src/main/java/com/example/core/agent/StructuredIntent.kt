@@ -457,6 +457,18 @@ object HinglishIntentEngine {
             )
         }
 
+        // 10b. Complaint / negation / meta-question guard (e.g. "google mat khol", "still yaar google khul raha").
+        //      Placed after explicit messaging templates so message payloads like "main aaj nahi aaunga" still work!
+        if (CommandParser.isComplaintOrNegationPhrase(lower)) {
+            return StructuredIntent(
+                rawTranscript = raw,
+                normalizedText = normalized,
+                intentType = IntentType.UNKNOWN,
+                confidence = ConfidenceBreakdown(speech = speechConfidence, intent = 0.35f, target = 0.0f),
+                safety = baseSafety,
+            )
+        }
+
         // 11. Delegate cleanly to existing proven CommandParser (preserves all working commands!)
         val legacy = CommandParser.parse(normalized, engine, bankingGuardEnabled)
         return mapLegacyToStructured(raw, normalized, legacy, speechConfidence, baseSafety)
