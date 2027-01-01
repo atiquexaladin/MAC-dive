@@ -177,6 +177,51 @@ object LocalLlmEngine {
         }
     }
 
+    suspend fun generateAgentDecision(
+        goal: String,
+        screenContext: String? = null,
+        language: VoiceLanguage = VoiceLanguage.AUTO_HINGLISH,
+    ): Result<AgentDecision> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val handle = loadedHandle
+                ?: return@withContext Result.failure(IllegalStateException("No local GGUF model loaded."))
+            val modelName = loadedName
+            _status.value = LocalLlmStatus.Generating(modelName)
+
+            val langRule = when (language) {
+                VoiceLanguage.HINDI -> "Write 'reply' in simple Devanagari Hindi."
+                VoiceLanguage.AUTO_HINGLISH -> "Write 'reply' in everyday Hinglish (Roman script)."
+                else -> "Write 'reply' in concise English."
+            }
+            val screenBlock = if (!screenContext.isNullOrBlank()) {
+                "\nVisible screen elements:\n${screenContext.take(750)}\n"
+            } else {
+                ""
+            }
+            val systemPrompt = """
+                You are MACdive, an autonomous Android phone operator agent.
+                Respond ONLY with one compact JSON object (no markdown):
+                {"action":"OPEN_APP|CLICK_ID|CLICK|TYPE|SEARCH_YT|SEARCH_WEB|MAPS|SCROLL_DOWN|SCROLL_UP|NEXT_REEL|BACK|HOME|SCREENSHOT|TORCH_ON|TORCH_OFF|VOLUME_UP|VOLUME_DOWN|MEDIA|BRIGHTNESS|DONE|NONE","nodeId":null,"target":"","text":"","reply":"short spoken reply","done":false}
+                $langRule
+                Never perform banking, UPI, OTP, or PIN actions.
+            """.trimIndent() + screenBlock
+
+            try {
+                val result = Llama.complete(
+                    model = handle,
+                    prompt = goal.trim(),
+                    systemPrompt = systemPrompt,
+                    maxTokens = 180,
+                )
+                _status.value = LocalLlmStatus.Ready(modelName, loadedPath)
+                Result.success(RemoteLlmClient.parseAgentDecision(result.text))
+            } catch (t: Throwable) {
+                _status.value = LocalLlmStatus.Ready(modelName, loadedPath)
+                Result.failure(t)
+            }
+        }
+    }
+
     private fun parseStructuredOutput(raw: String): Pair<String, ParsedCommand?> {
         val cleaned = raw
             .replace(Regex("""^```(?:json)?\s*""", RegexOption.IGNORE_CASE), "")

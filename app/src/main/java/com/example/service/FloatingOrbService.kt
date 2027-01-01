@@ -37,6 +37,7 @@ import android.view.animation.PathInterpolator
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.core.AutonomousAgent
 import com.example.core.CommandParser
 import com.example.core.CursorAgentBus
 import com.example.core.CursorAgentEvent
@@ -47,6 +48,7 @@ import com.example.core.HinglishAssistantBrain
 import com.example.core.LocalLlmEngine
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
+import com.example.core.RemoteLlmClient
 import com.example.data.MacDiveRepository
 import com.example.data.local.MacDiveDatabase
 import com.example.data.local.SettingsRepository
@@ -314,139 +316,89 @@ class FloatingOrbService : Service() {
         repository.addLog(userLog, isUser = true, actionLabel = "CURSOR")
         showTranscriptOverlay(userText = userLog, replyText = "", autoHideMs = null)
 
-        val steps = HinglishAssistantBrain.splitChainedSteps(rawText, s.activeEngine)
-        var lastReply = ""
+        val lowerRaw = rawText.trim().lowercase(Locale.ROOT)
+        if (lowerRaw in listOf(
+                "chup", "chup raho", "chup ho ja", "stop talking", "ruk jao", "bas",
+                "bas kar", "shant", "be quiet", "stop listening", "auto mic band",
+                "sunna band", "mic band", "माइक बंद", "सुनना बंद", "चुप रहो", "रुक जाओ",
+            )
+        ) {
+            stopRequested = true
+            handsFreeActive = false
+            AutonomousAgent.cancel()
+            runCatching { textToSpeech?.stop() }
+            val bye = HindiSpeechFormatter.listeningStoppedReply(s.voiceLanguage)
+            showTranscriptOverlay(userText = userLog, replyText = bye, autoHideMs = 4000L)
+            updateHud("Paused", isListening = false, isBlocked = false)
+            if (s.ttsEnabled && ttsReady) speakOut(bye, s.voiceLanguage, s.speechRate, true)
+            return
+        }
+
+        // Fast local path for overlay toggle / system assistant / call / sms (stops hands-free safely)
+        val firstParsed = CommandParser.parse(rawText, s.activeEngine, s.bankingGuardEnabled)
+        var lastReply: String
         var lastBlocked = false
 
-        for ((idx, step) in steps.withIndex()) {
-            val parsed = CommandParser.parse(step, s.activeEngine, s.bankingGuardEnabled)
-            var blocked = false
-            val reply: String = when (parsed) {
-                is ParsedCommand.Blocked -> {
-                    blocked = true
-                    parsed.reason
-                }
-                is ParsedCommand.ClickScreen -> deviceController.clickScreenText(parsed.target)
-                is ParsedCommand.TypeOnScreen -> deviceController.typeOnScreen(parsed.text, parsed.submit)
-                is ParsedCommand.ScrollScreen -> deviceController.scrollScreen(parsed.direction)
-                is ParsedCommand.ReadScreen -> deviceController.readScreen()
-                is ParsedCommand.CursorDemo -> deviceController.runCursorDemo()
-                is ParsedCommand.OpenSystemAssistant -> {
+        when (firstParsed) {
+            is ParsedCommand.ToggleOrb -> {
+                if (!firstParsed.enable) {
                     stopRequested = true
                     handsFreeActive = false
-                    deviceController.launchSystemAssistant()
+                    AutonomousAgent.cancel()
+                    stopSelf()
                 }
-                is ParsedCommand.Torch -> deviceController.setTorch(parsed.on).getOrElse { "Torch unavailable." }
-                is ParsedCommand.BatteryStatus -> {
-                    deviceController.refreshSnapshot()
-                    val snap = deviceController.snapshot.value
-                    "Battery abhi ${snap.batteryPercent}%${if (snap.isCharging) " aur charge ho rahi hai" else ""}."
-                }
-                is ParsedCommand.TimeAndDate -> {
-                    "Abhi ${SimpleDateFormat("hh:mm a, dd MMM", Locale.getDefault()).format(Date())} ho rahe hain."
-                }
-                is ParsedCommand.OpenSettings -> deviceController.openSettingsScreen(parsed.target)
-                is ParsedCommand.RingerMode -> deviceController.setRingerMode(parsed.mode).getOrElse { "Ringer unavailable." }
-                is ParsedCommand.Volume -> deviceController.adjustVolume(parsed.direction)
-                is ParsedCommand.SetTimer -> deviceController.startTimer(parsed.seconds, parsed.label)
-                is ParsedCommand.SetAlarm -> deviceController.setAlarm(parsed.hour, parsed.minute, parsed.label)
-                is ParsedCommand.Call -> {
-                    stopRequested = true
-                    handsFreeActive = false
-                    deviceController.openDialer(parsed.target)
-                }
-                is ParsedCommand.Sms -> {
-                    stopRequested = true
-                    handsFreeActive = false
-                    deviceController.composeSms(parsed.recipient, parsed.message)
-                }
-                is ParsedCommand.SearchYouTube -> deviceController.searchYouTube(parsed.query)
-                is ParsedCommand.SearchWeb -> deviceController.searchWeb(parsed.query)
-                is ParsedCommand.Navigate -> deviceController.navigateMaps(parsed.destination)
-                is ParsedCommand.OpenApp -> {
-                    HinglishAssistantBrain.lastOpenedApp = parsed.appName
-                    deviceController.launchAppByName(parsed.appName)
-                }
-                is ParsedCommand.AccessibilityGlobal -> deviceController.performAccessibilityAction(parsed.action)
-                is ParsedCommand.ToggleOrb -> {
-                    if (!parsed.enable) {
-                        stopRequested = true
-                        handsFreeActive = false
-                        stopSelf()
-                    }
-                    if (parsed.enable) "Cursor active hai." else "Live cursor band kar diya."
-                }
-                is ParsedCommand.Help -> "Bolo: YouTube pe songs search karo, virat kohli dhundho, thoda neeche, ya wapis ja."
-                is ParsedCommand.ScheduleTask -> "Tasks schedule karne ke liye MACdive app kholo."
-                is ParsedCommand.Unknown -> {
-                    val lower = parsed.raw.trim().lowercase(Locale.ROOT)
-                    if (lower in listOf(
-                            "chup", "chup raho", "chup ho ja", "stop talking", "ruk jao", "bas",
-                            "bas kar", "shant", "be quiet", "stop listening", "auto mic band",
-                            "sunna band", "mic band", "माइक बंद", "सुनना बंद", "चुप रहो", "रुक जाओ",
-                        )
-                    ) {
-                        stopRequested = true
-                        handsFreeActive = false
-                        runCatching { textToSpeech?.stop() }
-                        HindiSpeechFormatter.listeningStoppedReply(s.voiceLanguage)
-                    } else {
-                        val conv = HinglishAssistantBrain.respondConversational(
-                            raw = parsed.raw,
-                            engine = s.activeEngine,
-                            batteryPercent = deviceController.snapshot.value.batteryPercent,
-                        )
-                        if (conv != null) {
-                            conv
-                        } else if (LocalLlmEngine.isReady) {
-                            updateHud("Soch raha hoon…", isListening = false, isBlocked = false)
-                            val ai = LocalLlmEngine.generateHinglishReply(
-                                userText = parsed.raw,
-                                language = s.voiceLanguage,
-                            ).getOrNull()
-                            if (ai != null) {
-                                when (val cmd = ai.action) {
-                                    is ParsedCommand.OpenApp -> deviceController.launchAppByName(cmd.appName)
-                                    is ParsedCommand.ClickScreen -> deviceController.clickScreenText(cmd.target)
-                                    is ParsedCommand.TypeOnScreen -> deviceController.typeOnScreen(cmd.text, cmd.submit)
-                                    is ParsedCommand.ScrollScreen -> deviceController.scrollScreen(cmd.direction)
-                                    is ParsedCommand.AccessibilityGlobal -> deviceController.performAccessibilityAction(cmd.action)
-                                    is ParsedCommand.ReadScreen -> deviceController.readScreen()
-                                    else -> Unit
-                                }
-                                ai.text
-                            } else {
-                                HindiSpeechFormatter.shortUnknownReply(s.voiceLanguage)
-                            }
-                        } else {
-                            HindiSpeechFormatter.shortUnknownReply(s.voiceLanguage)
-                        }
-                    }
-                }
+                lastReply = if (firstParsed.enable) "Cursor active hai." else "Live cursor band kar diya."
             }
-
-            val safeReply = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(reply) else reply
-            repository.addLog(safeReply, isUser = false, isBlocked = blocked, actionLabel = "CURSOR")
-            // Show FULL spoken text + FULL reply in the expandable overlay card!
-            showTranscriptOverlay(
-                userText = userLog,
-                replyText = safeReply,
-                autoHideMs = if (handsFreeActive) 6500L else 5500L,
-            )
-            updateHud(if (blocked) "Blocked" else "Done", isListening = false, isBlocked = blocked)
-            // Keep pointer caption brief beside the cursor arrow when a cursor/screen action fires
-            if (bubbleEnabled && !blocked && parsed !is ParsedCommand.Unknown) {
-                cursorView?.setLiveSpeechCaption(safeReply.take(40))
+            is ParsedCommand.OpenSystemAssistant -> {
+                stopRequested = true
+                handsFreeActive = false
+                lastReply = deviceController.launchSystemAssistant()
             }
-            lastReply = safeReply
-            lastBlocked = blocked
-
-            val isLast = idx == steps.lastIndex
-            if (!isLast) {
-                speakOut(safeReply, s.voiceLanguage, s.speechRate, s.ttsEnabled)
-                delay(if (parsed is ParsedCommand.OpenApp) 1350L else 850L)
+            is ParsedCommand.Call -> {
+                stopRequested = true
+                handsFreeActive = false
+                lastReply = deviceController.openDialer(firstParsed.target)
+            }
+            is ParsedCommand.Sms -> {
+                stopRequested = true
+                handsFreeActive = false
+                lastReply = deviceController.composeSms(firstParsed.recipient, firstParsed.message)
+            }
+            is ParsedCommand.WhatsAppMessage -> {
+                stopRequested = true
+                handsFreeActive = false
+                lastReply = deviceController.composeWhatsApp(firstParsed.recipient, firstParsed.message)
+            }
+            is ParsedCommand.ScheduleTask -> {
+                lastReply = "Tasks schedule karne ke liye MACdive app kholo."
+            }
+            else -> {
+                // Full OpenDroid Observe -> Decide -> Act -> Verify loop (also handles fast deterministic rules!)
+                updateHud("Working…", isListening = false, isBlocked = false)
+                val outcome = AutonomousAgent.runGoal(
+                    goal = rawText,
+                    settings = s,
+                    deviceController = deviceController,
+                ) { step ->
+                    updateHud(step.title.take(18), isListening = false, isBlocked = false)
+                }
+                lastReply = outcome.reply
+                lastBlocked = outcome.blocked
             }
         }
+
+        val safeReply = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(lastReply) else lastReply
+        repository.addLog(safeReply, isUser = false, isBlocked = lastBlocked, actionLabel = "CURSOR")
+        showTranscriptOverlay(
+            userText = userLog,
+            replyText = safeReply,
+            autoHideMs = if (handsFreeActive) 6500L else 5500L,
+        )
+        updateHud(if (lastBlocked) "Blocked" else "Done", isListening = false, isBlocked = lastBlocked)
+        if (bubbleEnabled && !lastBlocked) {
+            cursorView?.setLiveSpeechCaption(safeReply.take(40))
+        }
+        lastReply = safeReply
 
         // Stay continuously ON hands-free as long as user hasn't stopped it or entered a protected app!
         val allowAutoRearm = s.continuousListeningEnabled &&
@@ -730,6 +682,7 @@ class FloatingOrbService : Service() {
             setOnClickListener {
                 stopRequested = true
                 handsFreeActive = false
+                AutonomousAgent.cancel()
                 cancelPendingRearm()
                 stopSelf()
             }

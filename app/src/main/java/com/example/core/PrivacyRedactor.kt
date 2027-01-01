@@ -41,11 +41,24 @@ object PrivacyRedactor {
         result = aadhaarRegex.replace(result) { "•••• •••• ••••" }
         return result
     }
+    fun isLikelyBankingPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        val keywords = listOf(
+            "upi", "paytm", "phonepe", "paisa", "nbu.paisa", "bhim", "yono", "sbi",
+            "hdfc", "icici", "axisbank", "kotak", "netbanking", "bank", "cred",
+            "groww", "zerodha", "upstox", "angelone", "mobikwik", "freecharge",
+            "digilocker", "authenticator", "bitwarden", "lastpass", "1password",
+        )
+        return keywords.any { lower.contains(it) }
+    }
 }
 
 object GuardRuntimeState {
     private val _activeProtectedPackage = MutableStateFlow<String?>(null)
     val activeProtectedPackage: StateFlow<String?> = _activeProtectedPackage.asStateFlow()
+
+    private val _foregroundPackage = MutableStateFlow("")
+    val foregroundPackage: StateFlow<String> = _foregroundPackage.asStateFlow()
 
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
@@ -55,6 +68,10 @@ object GuardRuntimeState {
 
     fun setActiveProtectedPackage(packageName: String?) {
         _activeProtectedPackage.value = packageName
+    }
+
+    fun setForegroundPackage(packageName: String) {
+        _foregroundPackage.value = packageName
     }
 
     fun setAccessibilityConnected(connected: Boolean) {

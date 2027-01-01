@@ -32,13 +32,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +70,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.example.core.AgentRunState
+import com.example.core.AgentStepStatus
 import com.example.core.DeviceHardwareSnapshot
 import com.example.data.local.CommandLogEntity
 import com.example.data.local.MacDiveSettings
@@ -93,12 +101,12 @@ import com.example.ui.theme.TextSecondary
 import com.example.voice.VoiceUiState
 
 private val quickPromptChips = listOf(
+    "YouTube kholo aur songs search karo",
     "Screen pe kya hai",
     "Scroll down",
-    "Click Search",
-    "YouTube kholo",
-    "Phone AI",
-    "Hello",
+    "Next song",
+    "Torch on",
+    "Brightness up",
     "Help",
 )
 
@@ -113,6 +121,7 @@ fun HomeScreen(
     orbRunning: Boolean,
     accessibilityEnabled: Boolean,
     activeProtectedPackage: String?,
+    agentRunState: AgentRunState,
     pendingConfirmation: PendingConfirmation?,
     bannerMessage: String?,
     onMicClick: () -> Unit,
@@ -125,6 +134,8 @@ fun HomeScreen(
     onToggleOrb: () -> Unit,
     onToggleCursorBubble: (Boolean) -> Unit,
     onToggleContinuousListening: (Boolean) -> Unit,
+    onCancelAgent: () -> Unit,
+    onClearAgentPlan: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenModels: () -> Unit,
@@ -261,6 +272,154 @@ fun HomeScreen(
                         guardPaused = guardPaused,
                         onMicClick = onMicClick,
                     )
+                }
+
+                item(key = "hardware_tiles") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        QuickHardwareTile(
+                            icon = if (hardware.torchOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                            label = if (hardware.torchOn) "Torch ON" else "Torch",
+                            active = hardware.torchOn,
+                            activeColor = AmberTorch,
+                            onClick = onToggleTorch,
+                            testTag = "tile_torch",
+                            modifier = Modifier.weight(1f),
+                        )
+                        QuickHardwareTile(
+                            icon = if (hardware.wifiConnected) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                            label = hardware.networkLabel.take(10),
+                            active = hardware.wifiConnected,
+                            activeColor = CyanPrimary,
+                            onClick = onOpenWifi,
+                            testTag = "tile_wifi",
+                            modifier = Modifier.weight(1f),
+                        )
+                        QuickHardwareTile(
+                            icon = if (hardware.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                            label = "${hardware.batteryPercent}%",
+                            active = hardware.isCharging,
+                            activeColor = EmeraldLight,
+                            onClick = onCheckBattery,
+                            testTag = "tile_battery",
+                            modifier = Modifier.weight(1f),
+                        )
+                        QuickHardwareTile(
+                            icon = Icons.Rounded.RadioButtonChecked,
+                            label = if (orbRunning) "Orb ON" else "Orb",
+                            active = orbRunning,
+                            activeColor = CyanBright,
+                            onClick = onToggleOrb,
+                            testTag = "tile_orb",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                if (agentRunState.isRunning || agentRunState.steps.isNotEmpty()) {
+                    item(key = "agent_plan") {
+                        MacDiveSurfaceCard(
+                            borderColor = if (agentRunState.isRunning) CyanPrimary else BorderSubtle,
+                            containerColor = if (agentRunState.isRunning) CyanContainer else SurfaceCard,
+                            modifier = Modifier.fillMaxWidth().testTag("agent_plan_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (agentRunState.isRunning) "Agent Running • ${agentRunState.brainLabel}" else "Agent Plan • ${agentRunState.brainLabel}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (agentRunState.isRunning) CyanBright else TextSecondary,
+                                        )
+                                        Text(
+                                            text = agentRunState.goal,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = TextPrimary,
+                                            maxLines = 2,
+                                        )
+                                    }
+                                    if (agentRunState.isRunning) {
+                                        IconButton(
+                                            onClick = onCancelAgent,
+                                            modifier = Modifier.testTag("stop_agent_button"),
+                                        ) {
+                                            Icon(Icons.Rounded.Stop, contentDescription = "Stop agent", tint = RoseAlert)
+                                        }
+                                    } else {
+                                        IconButton(
+                                            onClick = onClearAgentPlan,
+                                            modifier = Modifier.testTag("dismiss_agent_plan_button"),
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss plan", tint = TextMuted)
+                                        }
+                                    }
+                                }
+                                agentRunState.steps.forEach { step ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        when (step.status) {
+                                            AgentStepStatus.RUNNING -> CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = CyanBright,
+                                            )
+                                            AgentStepStatus.DONE -> Icon(
+                                                Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = EmeraldLight,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            AgentStepStatus.BLOCKED -> Icon(
+                                                Icons.Rounded.Shield,
+                                                contentDescription = null,
+                                                tint = RoseAlert,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            AgentStepStatus.FAILED -> Icon(
+                                                Icons.Rounded.ErrorOutline,
+                                                contentDescription = null,
+                                                tint = RoseAlert,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            AgentStepStatus.PENDING -> Icon(
+                                                Icons.Rounded.Schedule,
+                                                contentDescription = null,
+                                                tint = TextMuted,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${step.index}. ${step.title}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (step.status == AgentStepStatus.PENDING) TextMuted else TextPrimary,
+                                            )
+                                            if (step.detail.isNotBlank() && step.status != AgentStepStatus.RUNNING) {
+                                                Text(
+                                                    text = step.detail,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextMuted,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 item(key = "cursor_agent_card") {

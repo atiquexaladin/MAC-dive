@@ -21,29 +21,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check for prebuilt MACdive.apk
-        id: check_apk
-        run: |
-          if [ -f "MACdive.apk" ] && [ "${{ inputs.rebuild_from_source }}" != "true" ]; then
-            echo "use_prebuilt=true" >> "$GITHUB_OUTPUT"
-            ls -lh MACdive.apk
-          else
-            echo "use_prebuilt=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Set up JDK 21
-        if: steps.check_apk.outputs.use_prebuilt != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Set up Android SDK
-        if: steps.check_apk.outputs.use_prebuilt != 'true'
         uses: android-actions/setup-android@v3
 
       - name: Ensure debug keystore exists for CI build
-        if: steps.check_apk.outputs.use_prebuilt != 'true'
         run: |
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
@@ -58,13 +45,11 @@ jobs:
           fi
 
       - name: Set up Gradle
-        if: steps.check_apk.outputs.use_prebuilt != 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Debug APK
-        if: steps.check_apk.outputs.use_prebuilt != 'true'
+      - name: Build Fresh Debug APK
         run: |
           if [ -f ./gradlew ] && [ -f ./gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
@@ -72,7 +57,8 @@ jobs:
           else
             gradle :app:assembleDebug --no-daemon --stacktrace
           fi
-          cp app/build/outputs/apk/debug/app-debug.apk MACdive.apk
+          cp -f app/build/outputs/apk/debug/app-debug.apk MACdive.apk
+          ls -lh MACdive.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -81,20 +67,30 @@ jobs:
           path: MACdive.apk
           retention-days: 90
 
-      - name: Remove old release APK assets if present
+      - name: Remove old GitHub releases and tags
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete-asset latest MACdive-debug.apk --yes || true
-          gh release delete-asset latest MACdive.apk --yes || true
+          OLD_TAGS=$(gh release list --json tagName --jq '.[].tagName' || true)
+          for tag in $OLD_TAGS; do
+            echo "Deleting old release: $tag"
+            gh release delete "$tag" --yes --cleanup-tag || true
+          done
 
-      - name: Publish APK to GitHub Releases
-        continue-on-error: true
+      - name: Publish New APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: MACdive Latest APK
+          name: MACdive Latest APK (OpenDroid Agent Upgrade)
           make_latest: 'true'
-          body: Download `MACdive.apk` (Live Voice Cursor + fixed bottom nav layout) directly on your Android phone and install it.
+          body: |
+            Download `MACdive.apk` directly on your Android phone and install it.
+
+            ### What's New
+            - Autonomous multi-step Agent Engine (Observe -> Decide -> Act -> Verify) with live plan card & Stop button
+            - Upgraded Accessibility screen snapshot with numbered UI element targeting & smart search-box typing
+            - Optional Multi-Provider AI Gateway (Gemini, OpenAI, Groq, DeepSeek, OpenRouter, Ollama) with Android Keystore AES-256-GCM encryption
+            - New Media (Play/Pause/Next/Prev), Brightness, and WhatsApp composer controls
+            - Enhanced Banking/UPI auto-guard across unlisted finance apps
           files: MACdive.apk

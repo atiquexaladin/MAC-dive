@@ -62,6 +62,26 @@ enum class ParserEngine(
     }
 }
 
+enum class LlmProviderPreset(
+    val id: String,
+    val label: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String,
+    val requiresApiKey: Boolean,
+) {
+    LOCAL_ONLY("LOCAL_ONLY", "On-Device", "", "", false),
+    GEMINI("GEMINI", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", true),
+    OPENAI("OPENAI", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", true),
+    GROQ("GROQ", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", true),
+    OPENROUTER("OPENROUTER", "OpenRouter", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash", true),
+    DEEPSEEK("DEEPSEEK", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", true),
+    OLLAMA("OLLAMA", "Ollama", "http://192.168.1.100:11434/v1", "qwen2.5:3b", false);
+
+    companion object {
+        fun fromId(id: String?): LlmProviderPreset = entries.firstOrNull { it.id == id } ?: LOCAL_ONLY
+    }
+}
+
 data class MacDiveSettings(
     val voiceLanguage: VoiceLanguage = VoiceLanguage.AUTO_HINGLISH,
     val activeEngine: ParserEngine = ParserEngine.OPERATOR_AGENT,
@@ -75,6 +95,10 @@ data class MacDiveSettings(
     val cursorBubbleEnabled: Boolean = true,
     val continuousListeningEnabled: Boolean = true,
     val activeLocalModelPath: String = "",
+    val llmProvider: LlmProviderPreset = LlmProviderPreset.LOCAL_ONLY,
+    val llmBaseUrl: String = "",
+    val llmModelId: String = "",
+    val encryptedApiKey: String = "",
 )
 
 class SettingsRepository(private val context: Context) {
@@ -91,6 +115,10 @@ class SettingsRepository(private val context: Context) {
         val CURSOR_BUBBLE = booleanPreferencesKey("cursor_bubble_enabled")
         val CONTINUOUS_LISTENING = booleanPreferencesKey("continuous_listening_enabled")
         val ACTIVE_LOCAL_MODEL = stringPreferencesKey("active_local_model_path")
+        val LLM_PROVIDER = stringPreferencesKey("llm_provider_preset")
+        val LLM_BASE_URL = stringPreferencesKey("llm_base_url")
+        val LLM_MODEL_ID = stringPreferencesKey("llm_model_id")
+        val LLM_ENCRYPTED_API_KEY = stringPreferencesKey("llm_encrypted_api_key")
     }
 
     val settingsFlow: Flow<MacDiveSettings> = context.macDiveDataStore.data.map { prefs ->
@@ -107,6 +135,10 @@ class SettingsRepository(private val context: Context) {
             cursorBubbleEnabled = prefs[Keys.CURSOR_BUBBLE] ?: true,
             continuousListeningEnabled = prefs[Keys.CONTINUOUS_LISTENING] ?: true,
             activeLocalModelPath = prefs[Keys.ACTIVE_LOCAL_MODEL].orEmpty(),
+            llmProvider = LlmProviderPreset.fromId(prefs[Keys.LLM_PROVIDER]),
+            llmBaseUrl = prefs[Keys.LLM_BASE_URL].orEmpty(),
+            llmModelId = prefs[Keys.LLM_MODEL_ID].orEmpty(),
+            encryptedApiKey = prefs[Keys.LLM_ENCRYPTED_API_KEY].orEmpty(),
         )
     }
 
@@ -156,5 +188,19 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setActiveLocalModelPath(path: String) {
         context.macDiveDataStore.edit { it[Keys.ACTIVE_LOCAL_MODEL] = path }
+    }
+
+    suspend fun setLlmProviderConfig(
+        provider: LlmProviderPreset,
+        baseUrl: String,
+        modelId: String,
+        encryptedApiKey: String,
+    ) {
+        context.macDiveDataStore.edit {
+            it[Keys.LLM_PROVIDER] = provider.id
+            it[Keys.LLM_BASE_URL] = baseUrl.trim()
+            it[Keys.LLM_MODEL_ID] = modelId.trim()
+            it[Keys.LLM_ENCRYPTED_API_KEY] = encryptedApiKey
+        }
     }
 }

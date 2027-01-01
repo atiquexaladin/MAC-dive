@@ -134,6 +134,8 @@ private fun MacDiveApp(viewModel: MainViewModel) {
     val repoFiles by viewModel.repoFiles.collectAsStateWithLifecycle()
     val repoFilesLoading by viewModel.repoFilesLoading.collectAsStateWithLifecycle()
     val llmStatus by viewModel.llmStatus.collectAsStateWithLifecycle()
+    val agentRunState by viewModel.agentRunState.collectAsStateWithLifecycle()
+    val llmTestStatus by viewModel.llmTestStatus.collectAsStateWithLifecycle()
 
     var micPermissionGranted by remember {
         mutableStateOf(
@@ -262,6 +264,8 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         repoFiles = repoFiles,
                         repoFilesLoading = repoFilesLoading,
                         llmStatus = llmStatus,
+                        agentRunState = agentRunState,
+                        llmTestStatus = llmTestStatus,
                         onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
@@ -308,6 +312,8 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         repoFiles = repoFiles,
                         repoFilesLoading = repoFilesLoading,
                         llmStatus = llmStatus,
+                        agentRunState = agentRunState,
+                        llmTestStatus = llmTestStatus,
                         onImportLocalModel = { modelImportLauncher.launch(arrayOf("*/*")) },
                         onMicTap = onMicTap,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
@@ -355,6 +361,8 @@ private fun ScreenRouter(
     repoFiles: List<com.example.data.HfRepoFile>,
     repoFilesLoading: Boolean,
     llmStatus: com.example.core.LocalLlmStatus,
+    agentRunState: com.example.core.AgentRunState,
+    llmTestStatus: String?,
     onImportLocalModel: () -> Unit,
     onMicTap: () -> Unit,
     onRequestMic: () -> Unit,
@@ -371,6 +379,7 @@ private fun ScreenRouter(
             orbRunning = orbRunning,
             accessibilityEnabled = accessibilityEnabled,
             activeProtectedPackage = activeProtected,
+            agentRunState = agentRunState,
             pendingConfirmation = pendingConfirmation,
             bannerMessage = uiBanner,
             onMicClick = onMicTap,
@@ -383,6 +392,8 @@ private fun ScreenRouter(
             onToggleOrb = viewModel::toggleOrbQuick,
             onToggleCursorBubble = viewModel::setCursorBubbleEnabled,
             onToggleContinuousListening = viewModel::setContinuousListeningEnabled,
+            onCancelAgent = viewModel::cancelAgent,
+            onClearAgentPlan = viewModel::clearAgentPlan,
             onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },
             onOpenOverlaySettings = { viewModel.deviceController.openSettingsScreen("OVERLAY") },
             onOpenModels = { viewModel.selectTab(MacDiveTab.MODELS) },
@@ -476,6 +487,9 @@ private fun ScreenRouter(
             onOpenOverlaySettings = { viewModel.deviceController.openSettingsScreen("OVERLAY") },
             onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },
             onOpenDndSettings = { viewModel.deviceController.openSettingsScreen("DND") },
+            llmTestStatus = llmTestStatus,
+            onSaveLlmProvider = viewModel::saveLlmProviderConfig,
+            onTestLlmProvider = viewModel::testLlmProviderConnection,
             onClearHistory = viewModel::clearHistory,
             bottomPadding = contentBottomPadding,
         )

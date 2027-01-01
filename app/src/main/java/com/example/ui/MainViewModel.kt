@@ -7,6 +7,8 @@ import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.automation.TaskAlarmScheduler
+import com.example.core.AgentRunState
+import com.example.core.AutonomousAgent
 import com.example.core.CommandParser
 import com.example.core.DeviceController
 import com.example.core.DeviceHardwareSnapshot
@@ -17,6 +19,8 @@ import com.example.core.LocalLlmEngine
 import com.example.core.LocalLlmStatus
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
+import com.example.core.RemoteLlmClient
+import com.example.core.SecureKeyStore
 import kotlinx.coroutines.delay
 import com.example.data.DownloadProgress
 import com.example.data.HfModelItem
@@ -26,6 +30,7 @@ import com.example.data.InstalledLocalModel
 import com.example.data.LocalModelManager
 import com.example.data.MacDiveRepository
 import com.example.data.local.CommandLogEntity
+import com.example.data.local.LlmProviderPreset
 import com.example.data.local.MacDiveDatabase
 import com.example.data.local.MacDiveSettings
 import com.example.data.local.ParserEngine
@@ -155,11 +160,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emptyList(),
     )
 
+    private val _llmTestStatus = MutableStateFlow<String?>(null)
+    val llmTestStatus: StateFlow<String?> = _llmTestStatus.asStateFlow()
+
     val hardware: StateFlow<DeviceHardwareSnapshot> = deviceController.snapshot
     val voiceState: StateFlow<VoiceUiState> = voiceManager.state
     val activeProtectedPackage: StateFlow<String?> = GuardRuntimeState.activeProtectedPackage
     val orbRunning: StateFlow<Boolean> = GuardRuntimeState.orbServiceRunning
     val llmStatus: StateFlow<LocalLlmStatus> = LocalLlmEngine.status
+    val agentRunState: StateFlow<AgentRunState> = AutonomousAgent.runState
 
     init {
         deviceController.startMonitoring()
@@ -246,17 +255,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             repository.addLog(displayUserText, isUser = true)
-            val steps = HinglishAssistantBrain.splitChainedSteps(trimmed, currentSettings.activeEngine)
-            steps.forEachIndexed { idx, step ->
-                val parsed = CommandParser.parse(
-                    raw = step,
-                    engine = currentSettings.activeEngine,
-                    bankingGuardEnabled = currentSettings.bankingGuardEnabled,
+            val direct = CommandParser.parse(
+                raw = trimmed,
+                engine = currentSettings.activeEngine,
+                bankingGuardEnabled = currentSettings.bankingGuardEnabled,
+            )
+            // Keep interactive dialogs & Room scheduling in MainViewModel
+            val needsViewModelHandler = direct is ParsedCommand.Call ||
+                direct is ParsedCommand.Sms ||
+                direct is ParsedCommand.ScheduleTask ||
+                direct is ParsedCommand.ToggleOrb
+            val chained = HinglishAssistantBrain.splitChainedSteps(trimmed, currentSettings.activeEngine)
+            if (chained.size >= 2 || direct is ParsedCommand.Unknown || !needsViewModelHandler) {
+                val outcome = AutonomousAgent.runGoal(
+                    goal = trimmed,
+                    settings = currentSettings,
+                    deviceController = deviceController,
                 )
-                handleParsedCommand(parsed, currentSettings)
-                if (idx < steps.lastIndex) {
-                    delay(if (parsed is ParsedCommand.OpenApp) 1300L else 750L)
-                }
+                val safeReply = if (currentSettings.redactSensitiveEnabled) PrivacyRedactor.redact(outcome.reply) else outcome.reply
+                repository.addLog(safeReply, isUser = false, isBlocked = outcome.blocked, actionLabel = outcome.actionLabel)
+                voiceManager.speak(safeReply, currentSettings.voiceLanguage, currentSettings.speechRate, currentSettings.ttsEnabled)
+            } else {
+                handleParsedCommand(direct, currentSettings)
             }
         }
     }
@@ -305,6 +325,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is ParsedCommand.Volume -> {
                 label = "AUDIO"
                 deviceController.adjustVolume(parsed.direction)
+            }
+            is ParsedCommand.Brightness -> {
+                label = "DISPLAY"
+                deviceController.adjustBrightness(parsed.direction)
+            }
+            is ParsedCommand.MediaControl -> {
+                label = "MEDIA"
+                deviceController.controlMedia(parsed.action)
+            }
+            is ParsedCommand.WhatsAppMessage -> {
+                label = "WHATSAPP"
+                deviceController.composeWhatsApp(parsed.recipient, parsed.message)
             }
             is ParsedCommand.SetTimer -> {
                 label = "TIMER"
@@ -642,6 +674,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setContinuousListeningEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setContinuousListeningEnabled(enabled) }
+    }
+
+    fun cancelAgent() {
+        AutonomousAgent.cancel()
+        voiceManager.stopSpeaking()
+    }
+
+    fun clearAgentPlan() {
+        AutonomousAgent.clearPlan()
+    }
+
+    fun saveLlmProviderConfig(
+        provider: LlmProviderPreset,
+        baseUrl: String,
+        modelId: String,
+        plainApiKey: String?,
+    ) {
+        viewModelScope.launch {
+            val encrypted = when {
+                provider == LlmProviderPreset.LOCAL_ONLY -> ""
+                plainApiKey == null -> settings.value.encryptedApiKey // preserve existing key
+                plainApiKey.isBlank() -> ""
+                else -> SecureKeyStore.encrypt(plainApiKey)
+            }
+            settingsRepository.setLlmProviderConfig(
+                provider = provider,
+                baseUrl = baseUrl.ifBlank { provider.defaultBaseUrl },
+                modelId = modelId.ifBlank { provider.defaultModel },
+                encryptedApiKey = encrypted,
+            )
+            _llmTestStatus.value = if (provider == LlmProviderPreset.LOCAL_ONLY) {
+                "Switched to On-Device mode (100% private)."
+            } else {
+                "Saved ${provider.label} provider config (key encrypted in Android Keystore)."
+            }
+        }
+    }
+
+    fun testLlmProviderConnection(
+        provider: LlmProviderPreset,
+        baseUrl: String,
+        modelId: String,
+        plainApiKey: String?,
+    ) {
+        viewModelScope.launch {
+            _llmTestStatus.value = "Testing connection to ${provider.label}…"
+            val encrypted = if (plainApiKey.isNullOrBlank()) {
+                settings.value.encryptedApiKey
+            } else {
+                SecureKeyStore.encrypt(plainApiKey)
+            }
+            val candidate = settings.value.copy(
+                llmProvider = provider,
+                llmBaseUrl = baseUrl.ifBlank { provider.defaultBaseUrl },
+                llmModelId = modelId.ifBlank { provider.defaultModel },
+                encryptedApiKey = encrypted,
+            )
+            val res = RemoteLlmClient.testConnection(candidate)
+            _llmTestStatus.value = res.fold(
+                onSuccess = { it },
+                onFailure = { "Failed: ${it.localizedMessage ?: "check URL/key/network"}" },
+            )
+        }
+    }
+
+    fun clearLlmTestStatus() {
+        _llmTestStatus.value = null
     }
 
     fun updateHfQuery(query: String) {

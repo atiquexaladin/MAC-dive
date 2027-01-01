@@ -18,9 +18,44 @@ import com.example.core.GuardRuntimeState
 import com.example.core.PrivacyRedactor
 import java.util.Locale
 
+data class ScreenUiElement(
+    val id: Int,
+    val label: String,
+    val role: String,
+    val isClickable: Boolean,
+    val isEditable: Boolean,
+    val isScrollable: Boolean,
+    val bounds: Rect,
+    val resourceId: String,
+)
+
+data class ScreenSnapshot(
+    val packageName: String,
+    val elements: List<ScreenUiElement>,
+    val blockedByGuard: Boolean = false,
+) {
+    fun toPromptText(maxElements: Int = 36): String {
+        if (blockedByGuard) return "(Blocked: protected banking/UPI app is active.)"
+        if (elements.isEmpty()) return ""
+        return elements.take(maxElements).joinToString("\n") { el ->
+            val tags = buildList {
+                add(el.role)
+                if (el.isEditable) add("editable")
+                if (el.isClickable) add("clickable")
+                if (el.isScrollable) add("scrollable")
+            }.joinToString(",")
+            val safeLabel = PrivacyRedactor.redact(el.label.take(48))
+            "[${el.id}] ($tags) \"$safeLabel\""
+        }
+    }
+}
+
 class MacDiveAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var lastSnapshotNodes: Map<Int, AccessibilityNodeInfo> = emptyMap()
+    @Volatile private var lastForegroundPackage: String = ""
+    @Volatile private var lastContentChangeMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -30,14 +65,24 @@ class MacDiveAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            lastContentChangeMs = System.currentTimeMillis()
+            return
+        }
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName || pkg == "com.android.systemui" || pkg.contains("inputmethod")) return
 
+        lastForegroundPackage = pkg
+        lastContentChangeMs = System.currentTimeMillis()
+        GuardRuntimeState.setForegroundPackage(pkg)
+
         val isProtected = GuardRuntimeState.bankingGuardEnabled &&
-            GuardRuntimeState.protectedPackages.contains(pkg)
+            (GuardRuntimeState.protectedPackages.contains(pkg) || PrivacyRedactor.isLikelyBankingPackage(pkg))
         GuardRuntimeState.setActiveProtectedPackage(if (isProtected) pkg else null)
         if (isProtected) {
+            lastSnapshotNodes = emptyMap()
             CursorAgentBus.emit(CursorAgentEvent.HudStatus("Protected app — paused", isBlocked = true))
         }
     }
@@ -47,12 +92,27 @@ class MacDiveAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         if (instance === this) instance = null
+        lastSnapshotNodes = emptyMap()
         GuardRuntimeState.setAccessibilityConnected(false)
         GuardRuntimeState.setActiveProtectedPackage(null)
     }
 
-    private fun isGuardBlocking(): Boolean {
-        return GuardRuntimeState.bankingGuardEnabled && GuardRuntimeState.activeProtectedPackage.value != null
+    fun getCurrentPackage(): String {
+        val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        return activePkg?.takeIf { it.isNotBlank() && it != "com.android.systemui" } ?: lastForegroundPackage
+    }
+
+    fun isGuardBlocking(): Boolean {
+        if (!GuardRuntimeState.bankingGuardEnabled) return false
+        val activePkg = getCurrentPackage()
+        if (activePkg.isNotBlank() &&
+            activePkg != packageName &&
+            (GuardRuntimeState.protectedPackages.contains(activePkg) || PrivacyRedactor.isLikelyBankingPackage(activePkg))
+        ) {
+            GuardRuntimeState.setActiveProtectedPackage(activePkg)
+            return true
+        }
+        return GuardRuntimeState.activeProtectedPackage.value != null
     }
 
     private fun getScreenDimensions(): Pair<Float, Float> {
@@ -73,24 +133,35 @@ class MacDiveAccessibilityService : AccessibilityService() {
     private fun getActiveRoots(): List<AccessibilityNodeInfo> {
         val list = mutableListOf<AccessibilityNodeInfo>()
         try {
-            rootInActiveWindow?.let { list.add(it) }
+            rootInActiveWindow?.let { root ->
+                if (root.packageName?.toString() != packageName) list.add(root)
+            }
             windows?.forEach { win ->
                 val root = win.root
                 if (root != null && root.packageName?.toString() != packageName) {
                     if (list.none { it == root }) list.add(root)
                 }
             }
+            // Fallback to own app root only if nothing else exists (for in-app cursor demos)
+            if (list.isEmpty()) {
+                rootInActiveWindow?.let { list.add(it) }
+            }
         } catch (_: Exception) { }
         return list
     }
 
-    private fun collectNodes(root: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (root == null) return
+    private fun collectNodes(
+        root: AccessibilityNodeInfo?,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int = 0,
+    ) {
+        if (root == null || depth > 22 || out.size >= 450) return
         out.add(root)
-        val count = root.childCount
+        val count = root.childCount.coerceAtMost(60)
         for (i in 0 until count) {
+            if (out.size >= 450) break
             val child = try { root.getChild(i) } catch (_: Exception) { null }
-            collectNodes(child, out)
+            collectNodes(child, out, depth + 1)
         }
     }
 
@@ -99,36 +170,114 @@ class MacDiveAccessibilityService : AccessibilityService() {
         var depth = 0
         while (cur != null && depth < 6) {
             if (cur.isClickable) return cur
-            cur = cur.parent
+            cur = try { cur.parent } catch (_: Exception) { null }
             depth++
         }
         return null
     }
 
-    fun clickByQuery(rawQuery: String): String {
+    /**
+     * Captures a compact, numbered interactive UI snapshot just like OpenDroid's Accessibility Vision Layer.
+     * Each element gets a stable [id] for the current turn so an agent/LLM can accurately click or type into it.
+     */
+    fun captureScreenSnapshot(maxElements: Int = 42): ScreenSnapshot {
+        val pkg = getCurrentPackage()
         if (isGuardBlocking()) {
-            return "Blocked: protected banking/UPI app is open."
+            lastSnapshotNodes = emptyMap()
+            return ScreenSnapshot(packageName = pkg, elements = emptyList(), blockedByGuard = true)
+        }
+        val (screenW, screenH) = getScreenDimensions()
+        val allNodes = mutableListOf<AccessibilityNodeInfo>()
+        getActiveRoots().forEach { collectNodes(it, allNodes) }
+
+        val elements = mutableListOf<ScreenUiElement>()
+        val nodeMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+        val seenKeys = mutableSetOf<String>()
+        var nextId = 1
+
+        for (node in allNodes) {
+            if (elements.size >= maxElements) break
+            if (!node.isVisibleToUser) continue
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() < 18 || rect.height() < 18) continue
+            if (rect.bottom <= 0 || rect.top >= screenH || rect.right <= 0 || rect.left >= screenW) continue
+
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()?.trim().orEmpty()
+            } else {
+                ""
+            }
+            val resId = node.viewIdResourceName?.substringAfterLast("/")?.replace("_", " ")?.trim().orEmpty()
+            val label = text.ifEmpty { desc.ifEmpty { hint.ifEmpty { resId } } }
+            val interactive = node.isClickable || node.isEditable || node.isScrollable
+            if (!interactive && label.length < 3) continue
+            if (label.isBlank() && !node.isEditable) continue
+
+            val dedupeKey = "${label.lowercase(Locale.ROOT)}:${rect.left / 24}:${rect.top / 24}"
+            if (!seenKeys.add(dedupeKey)) continue
+
+            val role = when {
+                node.isEditable -> "input"
+                node.className?.toString()?.contains("Button", ignoreCase = true) == true -> "button"
+                node.className?.toString()?.contains("Switch", ignoreCase = true) == true ||
+                    node.className?.toString()?.contains("CheckBox", ignoreCase = true) == true -> "toggle"
+                node.isScrollable -> "list"
+                node.isClickable -> "button"
+                else -> "text"
+            }
+
+            val id = nextId++
+            nodeMap[id] = if (node.isEditable) node else (findClickableAncestor(node) ?: node)
+            elements.add(
+                ScreenUiElement(
+                    id = id,
+                    label = PrivacyRedactor.redact(label.ifBlank { role }),
+                    role = role,
+                    isClickable = node.isClickable || findClickableAncestor(node) != null,
+                    isEditable = node.isEditable,
+                    isScrollable = node.isScrollable,
+                    bounds = rect,
+                    resourceId = resId,
+                )
+            )
+        }
+
+        lastSnapshotNodes = nodeMap
+        return ScreenSnapshot(packageName = pkg, elements = elements, blockedByGuard = false)
+    }
+
+    fun clickByNodeId(nodeId: Int): Boolean {
+        if (isGuardBlocking()) return false
+        val node = lastSnapshotNodes[nodeId] ?: return false
+        return performTapOnNode(node, "Item #$nodeId")
+    }
+
+    fun clickByQueryResult(rawQuery: String): Pair<Boolean, String> {
+        if (isGuardBlocking()) {
+            return false to "Blocked: protected banking/UPI app is open."
         }
         val query = rawQuery.trim().lowercase(Locale.ROOT)
-        if (query.isEmpty()) return "Tell me which button or item to click."
+        if (query.isEmpty()) return false to "Tell me which button or item to click."
 
         val allNodes = mutableListOf<AccessibilityNodeInfo>()
         getActiveRoots().forEach { collectNodes(it, allNodes) }
 
         if (allNodes.isEmpty()) {
-            return "No active screen content found right now."
+            return false to "No active screen content found right now."
         }
 
-        // Ordinal shortcuts like "first", "second", "third", "pehla", "doosra"
         val ordinalIndex = when {
             query.contains("first") || query.contains("pehla") || query.contains("1st") -> 0
             query.contains("second") || query.contains("doosra") || query.contains("2nd") -> 1
             query.contains("third") || query.contains("teesra") || query.contains("3rd") -> 2
+            query.contains("fourth") || query.contains("chautha") || query.contains("4th") -> 3
             else -> null
         }
 
         val (screenW, screenH) = getScreenDimensions()
-
         var bestNode: AccessibilityNodeInfo? = null
         var bestLabel = rawQuery.trim()
         var bestScore = 0
@@ -145,7 +294,8 @@ class MacDiveAccessibilityService : AccessibilityService() {
             val target = clickables.getOrNull(ordinalIndex)
             if (target != null) {
                 bestNode = target
-                bestLabel = (target.text ?: target.contentDescription)?.toString()?.trim().orEmpty().ifEmpty { "Item ${ordinalIndex + 1}" }
+                bestLabel = (target.text ?: target.contentDescription)?.toString()?.trim().orEmpty()
+                    .ifEmpty { "Item ${ordinalIndex + 1}" }
                 bestScore = 100
             }
         }
@@ -156,31 +306,36 @@ class MacDiveAccessibilityService : AccessibilityService() {
                 if (!node.isVisibleToUser) continue
                 val text = node.text?.toString()?.trim().orEmpty()
                 val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    node.hintText?.toString()?.trim().orEmpty()
+                } else {
+                    ""
+                }
                 val resId = node.viewIdResourceName?.substringAfterLast("/")?.replace("_", " ").orEmpty()
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
                 if (rect.width() <= 0 || rect.height() <= 0 || rect.centerY() < 0 || rect.centerY() > screenH) continue
 
-                val candidate = listOf(text, desc, resId)
+                val candidates = listOf(text, desc, hint, resId)
                 var score = 0
-                var matchedLabel = text.ifEmpty { desc.ifEmpty { resId } }
+                var matchedLabel = text.ifEmpty { desc.ifEmpty { hint.ifEmpty { resId } } }
 
-                for (field in candidate) {
+                for (field in candidates) {
                     val f = field.lowercase(Locale.ROOT)
                     if (f.isEmpty()) continue
-                    score = maxOf(
-                        score,
-                        when {
-                            f == query -> 100
-                            f.startsWith(query) -> 85
-                            f.contains(query) -> 70
-                            query.contains(f) && f.length >= 3 -> 55
-                            queryTokens.isNotEmpty() && queryTokens.all { f.contains(it) } -> 65
-                            queryTokens.any { f.contains(it) } -> 35
-                            else -> 0
-                        }
-                    )
-                    if (score >= 70 && field.isNotBlank()) matchedLabel = field
+                    val fieldScore = when {
+                        f == query -> 100
+                        f.startsWith(query) -> 88
+                        f.contains(query) -> 74
+                        query.contains(f) && f.length >= 3 -> 58
+                        queryTokens.isNotEmpty() && queryTokens.all { f.contains(it) } -> 68
+                        queryTokens.any { f.contains(it) } -> 36
+                        else -> 0
+                    }
+                    if (fieldScore > score) {
+                        score = fieldScore
+                        if (field.isNotBlank()) matchedLabel = field
+                    }
                 }
                 if (score > 0 && (node.isClickable || findClickableAncestor(node) != null)) {
                     score += 12
@@ -193,28 +348,34 @@ class MacDiveAccessibilityService : AccessibilityService() {
             }
         }
 
-        val targetNode = bestNode ?: return "Couldn't find \"$rawQuery\" on the current screen."
+        val targetNode = bestNode ?: return false to "Couldn't find \"$rawQuery\" on the current screen."
+        val ok = performTapOnNode(targetNode, bestLabel)
+        return ok to if (ok) "Tapping $bestLabel." else "Could not tap $bestLabel."
+    }
+
+    fun clickByQuery(rawQuery: String): String = clickByQueryResult(rawQuery).second
+
+    private fun performTapOnNode(targetNode: AccessibilityNodeInfo, label: String): Boolean {
         val bounds = Rect()
         targetNode.getBoundsInScreen(bounds)
+        val (screenW, screenH) = getScreenDimensions()
         val cx = bounds.centerX().toFloat().coerceIn(24f, screenW - 24f)
         val cy = bounds.centerY().toFloat().coerceIn(24f, screenH - 24f)
 
-        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(cx, cy, "Tap: $bestLabel"))
+        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(cx, cy, "Tap: ${label.take(24)}"))
 
-        // Delay tap slightly so user visually sees the glowing cursor glide onto the button first
         mainHandler.postDelayed({
             if (!isGuardBlocking()) {
                 val tapped = dispatchTapAt(cx, cy)
                 if (!tapped) {
-                    try { targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Exception) { }
+                    runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
                 }
             }
-        }, 340L)
-
-        return "Tapping $bestLabel."
+        }, 280L)
+        return true
     }
 
-    fun typeText(textToType: String, submit: Boolean = false): String {
+    fun typeText(textToType: String, submit: Boolean = false, targetNodeId: Int? = null): String {
         if (isGuardBlocking()) {
             return "Blocked: typing disabled inside protected banking/UPI app."
         }
@@ -224,9 +385,33 @@ class MacDiveAccessibilityService : AccessibilityService() {
         val allNodes = mutableListOf<AccessibilityNodeInfo>()
         getActiveRoots().forEach { collectNodes(it, allNodes) }
 
-        val target = allNodes.firstOrNull { it.isVisibleToUser && it.isEditable && it.isFocused }
+        val target = (targetNodeId?.let { lastSnapshotNodes[it] }?.takeIf { it.isEditable })
+            ?: allNodes.firstOrNull { it.isVisibleToUser && it.isEditable && it.isFocused }
+            ?: allNodes.firstOrNull { node ->
+                if (!node.isVisibleToUser || !node.isEditable) return@firstOrNull false
+                val id = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+                id.contains("search") || id.contains("query") || id.contains("input") || id.contains("edit")
+            }
             ?: allNodes.firstOrNull { it.isVisibleToUser && it.isEditable }
-            ?: return "No text box found on the current screen."
+
+        if (target == null) {
+            // Smart OpenDroid fallback: tap Search button/icon first if user wants to type a search
+            val (clickedSearch, _) = clickByQueryResult("search")
+            if (clickedSearch) {
+                mainHandler.postDelayed({
+                    if (!isGuardBlocking()) {
+                        val refreshed = mutableListOf<AccessibilityNodeInfo>()
+                        getActiveRoots().forEach { collectNodes(it, refreshed) }
+                        val newInput = refreshed.firstOrNull { it.isVisibleToUser && it.isEditable }
+                        if (newInput != null) {
+                            setTextAndOptionallySubmit(newInput, value, submit)
+                        }
+                    }
+                }, 480L)
+                return "Opening search and typing \"$value\"."
+            }
+            return "No text box found on the current screen."
+        }
 
         val bounds = Rect()
         target.getBoundsInScreen(bounds)
@@ -238,34 +423,39 @@ class MacDiveAccessibilityService : AccessibilityService() {
 
         mainHandler.postDelayed({
             if (!isGuardBlocking()) {
-                try {
-                    target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    val args = Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
-                    }
-                    target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                    if (submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        mainHandler.postDelayed({
-                            try {
-                                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                            } catch (_: Exception) { }
-                        }, 180L)
-                    }
-                } catch (_: Exception) { }
+                setTextAndOptionallySubmit(target, value, submit)
             }
-        }, 320L)
+        }, 260L)
 
         return "Typing \"$value\"."
+    }
+
+    private fun setTextAndOptionallySubmit(target: AccessibilityNodeInfo, value: String, submit: Boolean) {
+        runCatching {
+            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+            }
+            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                mainHandler.postDelayed({
+                    runCatching {
+                        target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    }
+                }, 200L)
+            }
+        }
     }
 
     fun scrollOrSwipe(direction: String): String {
         if (isGuardBlocking()) {
             return "Blocked: gestures disabled inside protected banking/UPI app."
         }
+        val dir = direction.uppercase(Locale.ROOT)
         val (w, h) = getScreenDimensions()
-        val (sx, sy, ex, ey, label) = when (direction.uppercase(Locale.ROOT)) {
-            "DOWN", "NEXT_REEL" -> listOf(w * 0.5f, h * 0.76f, w * 0.5f, h * 0.24f) to "Scroll down"
-            "UP", "PREV_REEL" -> listOf(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.78f) to "Scroll up"
+        val (sx, sy, ex, ey, label) = when (dir) {
+            "DOWN", "NEXT_REEL" -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.22f) to if (dir == "NEXT_REEL") "Next reel" else "Scroll down"
+            "UP", "PREV_REEL" -> listOf(w * 0.5f, h * 0.26f, w * 0.5f, h * 0.80f) to if (dir == "PREV_REEL") "Previous reel" else "Scroll up"
             "LEFT" -> listOf(w * 0.84f, h * 0.5f, w * 0.16f, h * 0.5f) to "Swipe left"
             "RIGHT" -> listOf(w * 0.16f, h * 0.5f, w * 0.84f, h * 0.5f) to "Swipe right"
             else -> listOf(w * 0.5f, h * 0.74f, w * 0.5f, h * 0.26f) to "Scroll down"
@@ -275,9 +465,20 @@ class MacDiveAccessibilityService : AccessibilityService() {
 
         mainHandler.postDelayed({
             if (!isGuardBlocking()) {
-                dispatchSwipe(sx, sy, ex, ey, 360L)
+                val ok = dispatchSwipe(sx, sy, ex, ey, if (dir.contains("REEL")) 260L else 360L)
+                if (!ok && (dir == "DOWN" || dir == "UP")) {
+                    val allNodes = mutableListOf<AccessibilityNodeInfo>()
+                    getActiveRoots().forEach { collectNodes(it, allNodes) }
+                    val scrollable = allNodes.firstOrNull { it.isVisibleToUser && it.isScrollable }
+                    val scrollAction = if (dir == "DOWN") {
+                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    } else {
+                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    }
+                    runCatching { scrollable?.performAction(scrollAction) }
+                }
             }
-        }, 120L)
+        }, 110L)
 
         return "$label."
     }
@@ -298,20 +499,17 @@ class MacDiveAccessibilityService : AccessibilityService() {
         if (isGuardBlocking()) {
             return "Screen reading paused inside protected banking/UPI app."
         }
-        val allNodes = mutableListOf<AccessibilityNodeInfo>()
-        getActiveRoots().forEach { collectNodes(it, allNodes) }
-        val buttons = allNodes
-            .filter { it.isVisibleToUser && (it.isClickable || findClickableAncestor(it) != null) }
-            .mapNotNull { (it.text ?: it.contentDescription)?.toString()?.trim() }
-            .filter { it.length in 2..32 }
-            .map { PrivacyRedactor.redact(it) }
+        val snapshot = captureScreenSnapshot(maxElements = 24)
+        val buttons = snapshot.elements
+            .filter { it.isClickable || it.isEditable }
+            .map { it.label }
+            .filter { it.length in 2..30 }
             .distinct()
             .take(6)
-        val texts = allNodes
-            .filter { it.isVisibleToUser && !it.isClickable }
-            .mapNotNull { it.text?.toString()?.trim() }
+        val texts = snapshot.elements
+            .filter { !it.isClickable && !it.isEditable }
+            .map { it.label }
             .filter { it.length in 3..42 && it !in buttons }
-            .map { PrivacyRedactor.redact(it) }
             .distinct()
             .take(4)
 

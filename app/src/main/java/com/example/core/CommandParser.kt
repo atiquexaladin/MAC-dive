@@ -11,6 +11,8 @@ sealed interface ParsedCommand {
     data object TimeAndDate : ParsedCommand
     data class RingerMode(val mode: String) : ParsedCommand
     data class Volume(val direction: String) : ParsedCommand
+    data class Brightness(val direction: String) : ParsedCommand
+    data class MediaControl(val action: String) : ParsedCommand
     data class SetTimer(val seconds: Int, val label: String) : ParsedCommand
     data class SetAlarm(val hour: Int, val minute: Int, val label: String) : ParsedCommand
     data class ScheduleTask(
@@ -23,6 +25,7 @@ sealed interface ParsedCommand {
     ) : ParsedCommand
     data class Call(val target: String) : ParsedCommand
     data class Sms(val recipient: String, val message: String) : ParsedCommand
+    data class WhatsAppMessage(val recipient: String, val message: String) : ParsedCommand
     data class SearchYouTube(val query: String) : ParsedCommand
     data class SearchWeb(val query: String) : ParsedCommand
     data class Navigate(val destination: String) : ParsedCommand
@@ -263,6 +266,36 @@ object CommandParser {
                 return ParsedCommand.Volume("DOWN")
         }
 
+        // 10b. Media playback controls (Spotify / YouTube Music / system media session)
+        when {
+            lower.contains("next song") || lower.contains("next track") || lower.contains("agla gaana") ||
+                lower.contains("next gaana") || lower.contains("agla gana") || lower.contains("skip song") ->
+                return ParsedCommand.MediaControl("NEXT")
+            lower.contains("previous song") || lower.contains("prev song") || lower.contains("pichla gaana") ||
+                lower.contains("pichla gana") || lower.contains("previous track") ->
+                return ParsedCommand.MediaControl("PREVIOUS")
+            lower.contains("pause music") || lower.contains("pause song") || lower.contains("gaana roko") ||
+                lower.contains("gana roko") || lower.contains("music roko") || lower.contains("music band") ||
+                lower.contains("stop music") || lower.contains("stop song") || lower.contains("gaana band") ->
+                return ParsedCommand.MediaControl("PAUSE")
+            lower.contains("resume music") || lower.contains("resume song") || lower.contains("play pause") ||
+                lower.contains("play/pause") || lower.contains("gaana chalu") ->
+                return ParsedCommand.MediaControl("PLAY_PAUSE")
+        }
+
+        // 10c. Screen brightness control
+        if (lower.contains("brightness") || lower.contains("roshni") || lower.contains("chamak")) {
+            val pct = Regex("""(\d{1,3})\s*%?""").find(lower)?.groupValues?.get(1)?.toIntOrNull()
+            return when {
+                pct != null -> ParsedCommand.Brightness(pct.coerceIn(5, 100).toString())
+                lower.contains("full") || lower.contains("max") || lower.contains("zyada") -> ParsedCommand.Brightness("MAX")
+                lower.contains("low") || lower.contains("min") -> ParsedCommand.Brightness("LOW")
+                lower.contains("down") || lower.contains("kam") || lower.contains("ghatao") -> ParsedCommand.Brightness("DOWN")
+                lower.contains("up") || lower.contains("badhao") || lower.contains("zyada") || lower.contains("tez") -> ParsedCommand.Brightness("UP")
+                else -> ParsedCommand.OpenSettings("DISPLAY")
+            }
+        }
+
         // 11. Accessibility global actions
         when {
             lower.contains("screenshot") || lower.contains("screen shot") || lower.contains("स्क्रीनशॉट") ->
@@ -317,7 +350,16 @@ object CommandParser {
             val cleaned = text.replace(Regex("(?i)\\b(sms|message|bhejo|send|to|ko)\\b"), "").trim()
             val number = Regex("""\+?\d{6,15}""").find(cleaned)?.value.orEmpty()
             val msg = if (number.isNotEmpty()) cleaned.replace(number, "").trim() else cleaned
+            if (lower.contains("whatsapp")) return ParsedCommand.WhatsAppMessage(number, msg.replace(Regex("(?i)whatsapp|pe|par"), "").trim())
             return ParsedCommand.Sms(number, msg)
+        }
+
+        // 14b. WhatsApp quick message composer ("whatsapp pe hi bhejo", "whatsapp message 9876543210 hello")
+        if (lower.contains("whatsapp") && (lower.contains("message") || lower.contains("msg") || lower.contains("bhejo") || lower.contains("send"))) {
+            val cleaned = text.replace(Regex("(?i)\\b(whatsapp|message|msg|bhejo|send|pe|par|ko|on|mein|me|karo|kar|de|do)\\b"), " ").replace(Regex("""\s+"""), " ").trim()
+            val number = Regex("""\+?\d{10,15}""").find(cleaned)?.value.orEmpty()
+            val msg = if (number.isNotEmpty()) cleaned.replace(number, "").trim() else cleaned
+            return ParsedCommand.WhatsAppMessage(number, msg)
         }
 
         // 18. Open App ("YouTube khol", "YouTube khol de", "युटुब ओपन कर", "WhatsApp chalu karo", "open camera")

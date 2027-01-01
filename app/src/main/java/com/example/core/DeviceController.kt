@@ -547,6 +547,105 @@ class DeviceController(private val context: Context) {
         }
     }
 
+    fun adjustBrightness(direction: String): String {
+        if (!Settings.System.canWrite(context)) {
+            openIntentSafe(
+                Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
+            )
+            return "Grant 'Modify system settings' permission to adjust screen brightness."
+        }
+        return runCatching {
+            val cr = context.contentResolver
+            val current = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128)
+            val next = when (direction.uppercase(Locale.ROOT)) {
+                "MAX", "FULL" -> 255
+                "LOW", "MIN" -> 20
+                "UP" -> (current + 45).coerceAtMost(255)
+                "DOWN" -> (current - 45).coerceAtLeast(15)
+                else -> direction.toIntOrNull()?.let { ((it.coerceIn(5, 100)) * 255) / 100 } ?: current
+            }
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, next)
+            val pct = (next * 100) / 255
+            "Brightness set to $pct%."
+        }.getOrElse {
+            "Could not change brightness on this device."
+        }
+    }
+
+    fun controlMedia(action: String): String {
+        val am = audioManager ?: return "Media control unavailable."
+        val keyCode = when (action.uppercase(Locale.ROOT)) {
+            "NEXT" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+            "PREVIOUS", "PREV" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "PLAY" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+            "PAUSE" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+            "STOP" -> android.view.KeyEvent.KEYCODE_MEDIA_STOP
+            else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        val now = android.os.SystemClock.uptimeMillis()
+        val down = android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0)
+        val up = android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, keyCode, 0)
+        am.dispatchMediaKeyEvent(down)
+        am.dispatchMediaKeyEvent(up)
+        return when (action.uppercase(Locale.ROOT)) {
+            "NEXT" -> "Skipped to next track."
+            "PREVIOUS", "PREV" -> "Playing previous track."
+            "PAUSE" -> "Media paused."
+            "PLAY" -> "Media resumed."
+            "STOP" -> "Media stopped."
+            else -> "Toggled media play/pause."
+        }
+    }
+
+    fun composeWhatsApp(recipientOrEmpty: String, message: String): String {
+        val cleanNumber = recipientOrEmpty.filter { it.isDigit() }
+        val encodedMsg = Uri.encode(message.trim())
+        val uri = if (cleanNumber.length >= 10) {
+            val intl = if (cleanNumber.length == 10) "91$cleanNumber" else cleanNumber
+            Uri.parse("https://api.whatsapp.com/send?phone=$intl&text=$encodedMsg")
+        } else {
+            Uri.parse("whatsapp://send?text=$encodedMsg")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.whatsapp")
+        }
+        if (openIntentSafe(intent)) {
+            return if (message.isNotBlank()) "Opening WhatsApp with message ready — confirm & tap Send." else "Opening WhatsApp."
+        }
+        val fallback = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message.trim())
+            setPackage("com.whatsapp")
+        }
+        return if (openIntentSafe(fallback)) {
+            "Opening WhatsApp share — pick contact and send."
+        } else {
+            "WhatsApp is not installed on this device."
+        }
+    }
+
+    fun clickScreenNodeId(nodeId: Int): Boolean {
+        val service = MacDiveAccessibilityService.instance ?: return false
+        return service.clickByNodeId(nodeId)
+    }
+
+    fun clickScreenTextResult(target: String): Pair<Boolean, String> {
+        val service = MacDiveAccessibilityService.instance
+            ?: return false to "Enable MACdive Voice Control in Accessibility settings to tap \"$target\" on any app."
+        return service.clickByQueryResult(target)
+    }
+
+    fun captureScreenPrompt(maxElements: Int = 36): String {
+        val service = MacDiveAccessibilityService.instance ?: return ""
+        return service.captureScreenSnapshot(maxElements).toPromptText(maxElements)
+    }
+
+    fun getForegroundPackage(): String {
+        val service = MacDiveAccessibilityService.instance ?: return GuardRuntimeState.foregroundPackage.value
+        return service.getCurrentPackage()
+    }
+
     fun clickScreenText(target: String): String {
         val service = MacDiveAccessibilityService.instance
         if (service == null) {
@@ -556,13 +655,13 @@ class DeviceController(private val context: Context) {
         return service.clickByQuery(target)
     }
 
-    fun typeOnScreen(text: String, submit: Boolean): String {
+    fun typeOnScreen(text: String, submit: Boolean, targetNodeId: Int? = null): String {
         val service = MacDiveAccessibilityService.instance
         if (service == null) {
             openSettingsScreen("ACCESSIBILITY")
             return "Enable MACdive Voice Control in Accessibility settings to type on any app."
         }
-        return service.typeText(text, submit)
+        return service.typeText(text, submit, targetNodeId)
     }
 
     fun scrollScreen(direction: String): String {
