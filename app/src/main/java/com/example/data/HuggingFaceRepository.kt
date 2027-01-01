@@ -9,6 +9,19 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
+data class RecommendedGgufModel(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val repoId: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val minFreeRamGb: Float,
+    val badge: String,
+) {
+    val formattedSize: String get() = LocalModelManager.formatBytes(sizeBytes)
+}
+
 data class HfRepoFile(
     val fileName: String,
     val sizeBytes: Long,
@@ -159,7 +172,12 @@ class HuggingFaceRepository {
             for (i in 0 until siblings.length()) {
                 val item = siblings.optJSONObject(i) ?: continue
                 val fileName = item.optString("rfilename").trim()
-                if (!fileName.lowercase(Locale.ROOT).endsWith(".gguf")) continue
+                val lower = fileName.lowercase(Locale.ROOT)
+                if (!lower.endsWith(".gguf")) continue
+                // Hide LoRA adapters, vision projectors & imatrix files so users never download non-chat files by mistake
+                if (lower.contains("lora") || lower.contains("adapter") || lower.contains("mmproj") || lower.contains("imatrix")) {
+                    continue
+                }
                 val size = item.optLong("size", 0L).takeIf { it > 0L }
                     ?: item.optJSONObject("lfs")?.optLong("size", 0L)
                     ?: 0L
@@ -206,6 +224,39 @@ class HuggingFaceRepository {
     }
 
     companion object {
+        val recommendedMobileModels = listOf(
+            RecommendedGgufModel(
+                id = "qwen25_05b",
+                title = "Qwen 2.5 0.5B Instruct",
+                subtitle = "Sabse fast & light — Hindi/Hinglish samajhta hai, 1.8 GB free RAM pe smoothly chalta hai.",
+                repoId = "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+                fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                sizeBytes = 491_000_000L,
+                minFreeRamGb = 1.0f,
+                badge = "BEST FOR YOUR PHONE",
+            ),
+            RecommendedGgufModel(
+                id = "llama32_1b",
+                title = "Llama 3.2 1B Instruct",
+                subtitle = "Meta ka compact smart chat model — acchi Hinglish + English understanding.",
+                repoId = "bartowski/Llama-3.2-1B-Instruct-GGUF",
+                fileName = "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+                sizeBytes = 807_694_464L,
+                minFreeRamGb = 1.5f,
+                badge = "BALANCED",
+            ),
+            RecommendedGgufModel(
+                id = "qwen25_15b",
+                title = "Qwen 2.5 1.5B Instruct",
+                subtitle = "Best Hindi & Hinglish accuracy + smart Android command replies (needs ~2 GB free RAM).",
+                repoId = "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+                fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                sizeBytes = 986_000_000L,
+                minFreeRamGb = 1.8f,
+                badge = "SMARTEST HINGLISH",
+            ),
+        )
+
         private val curatedFallback = listOf(
             HfModelItem(
                 id = "HuggingFaceTB/SmolLM2-360M-Instruct-GGUF",

@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.Manifest
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -9,19 +10,28 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.text.TextUtils
@@ -30,11 +40,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.view.animation.PathInterpolator
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.core.AutonomousAgent
@@ -44,11 +56,9 @@ import com.example.core.CursorAgentEvent
 import com.example.core.DeviceController
 import com.example.core.GuardRuntimeState
 import com.example.core.HindiSpeechFormatter
-import com.example.core.HinglishAssistantBrain
-import com.example.core.LocalLlmEngine
+import com.example.core.HinglishTransliterator
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
-import com.example.core.RemoteLlmClient
 import com.example.data.MacDiveRepository
 import com.example.data.local.MacDiveDatabase
 import com.example.data.local.SettingsRepository
@@ -58,15 +68,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.sin
 
 class FloatingOrbService : Service() {
 
@@ -85,6 +93,19 @@ class FloatingOrbService : Service() {
     private lateinit var repository: MacDiveRepository
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
+
+    // Direct in-service speech recognition (avoids activity focus stealing / popup blocking)
+    private var directRecognizer: SpeechRecognizer? = null
+    private var directSessionGen = 0
+    private var pendingDirectStartRunnable: Runnable? = null
+    private var directActive = false
+    private var directTriedStandard = false
+    private var directTriedLocale = false
+    private var directTriedExplicit = false
+    private var directReceivedReady = false
+    private var directReceivedPartial = false
+    private var consecutiveHardErrors = 0
+    private var activeLocaleTag = "hi-IN"
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -121,20 +142,18 @@ class FloatingOrbService : Service() {
                 textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         isTtsSpeaking = true
-                        // Cancel any fallback timer while real TTS speech is actively playing!
                         pendingRearmRunnable?.let { mainHandler.removeCallbacks(it) }
                         pendingRearmRunnable = null
                     }
                     override fun onError(utteranceId: String?) {
                         isTtsSpeaking = false
                         lastSpokenAtMs = System.currentTimeMillis()
-                        if (shouldRearmAfterTts && handsFreeActive) scheduleVoiceRearm(750L, 0)
+                        if (shouldRearmAfterTts && handsFreeActive) scheduleVoiceRearm(850L, 0)
                     }
                     override fun onDone(utteranceId: String?) {
                         isTtsSpeaking = false
                         lastSpokenAtMs = System.currentTimeMillis()
-                        // 750ms cooldown prevents room speaker reverb from triggering the mic
-                        if (shouldRearmAfterTts && handsFreeActive) scheduleVoiceRearm(750L, 0)
+                        if (shouldRearmAfterTts && handsFreeActive) scheduleVoiceRearm(850L, 0)
                     }
                 })
             }
@@ -146,11 +165,21 @@ class FloatingOrbService : Service() {
         attachHudOverlay()
         GuardRuntimeState.setOrbServiceRunning(true)
 
-        // Sync live DataStore preferences (optional cursor text bubble & continuous listening)
+        // Immediately wake the live cursor so the user sees it alive on screen right away!
+        val initialHint = if (MacDiveAccessibilityService.instance != null) {
+            "Ready"
+        } else {
+            "Enable Control to tap"
+        }
+        cursorView?.wakeIdle(initialHint)
+        updateHud(initialHint, isListening = false, isBlocked = false)
+
+        // Sync live DataStore preferences (optional cursor text bubble, continuous listening & voice locale)
         serviceScope.launch {
             settingsRepository.settingsFlow.collectLatest { s ->
                 bubbleEnabled = s.cursorBubbleEnabled
                 continuousEnabled = s.continuousListeningEnabled
+                activeLocaleTag = s.voiceLanguage.localeTag
                 cursorView?.setBubbleEnabled(s.cursorBubbleEnabled)
                 if (!s.continuousListeningEnabled) {
                     handsFreeActive = false
@@ -169,27 +198,36 @@ class FloatingOrbService : Service() {
                 cursorView?.visibility = vis
                 hudView?.visibility = vis
                 if (hide) {
+                    cursorView?.setAgentBorderActive(false)
                     transcriptCardView?.visibility = View.GONE
                     handsFreeActive = false
+                    stopDirectCapture()
                     cancelPendingRearm()
                 }
             }
         }
 
-        // Listen for live cursor coordinates, full transcripts & status updates
+        // Listen for live cursor coordinates, active edge glow, full transcripts & status updates
         serviceScope.launch {
             CursorAgentBus.events.collectLatest { event ->
                 when (event) {
                     is CursorAgentEvent.MoveAndTap -> {
-                        cursorView?.animateMoveAndTap(event.x, event.y, event.label)
+                        cursorView?.animateMoveAndTap(event.x, event.y, event.label, event.targetBounds)
                         updateHud(event.label, isListening = false, isBlocked = false)
                     }
                     is CursorAgentEvent.MoveOnly -> {
-                        cursorView?.animateMoveOnly(event.x, event.y, event.label)
+                        cursorView?.animateMoveOnly(event.x, event.y, event.label, event.targetBounds)
                         updateHud(event.label, isListening = false, isBlocked = false)
                     }
                     is CursorAgentEvent.SwipeGesture -> {
                         cursorView?.animateSwipe(event.startX, event.startY, event.endX, event.endY, event.label, event.durationMs)
+                        updateHud(event.label, isListening = false, isBlocked = false)
+                    }
+                    is CursorAgentEvent.AgentBorderActive -> {
+                        cursorView?.setAgentBorderActive(event.active)
+                    }
+                    is CursorAgentEvent.WakeIdle -> {
+                        cursorView?.wakeIdle(event.label)
                         updateHud(event.label, isListening = false, isBlocked = false)
                     }
                     is CursorAgentEvent.HudStatus -> {
@@ -219,9 +257,18 @@ class FloatingOrbService : Service() {
                 val commandText = intent.getStringExtra(EXTRA_COMMAND_TEXT).orEmpty()
                 if (commandText.isNotBlank()) {
                     cancelPendingRearm()
+                    stopDirectCapture()
                     stopRequested = false
+                    consecutiveHardErrors = 0
                     serviceScope.launch { executeOverlayCommand(commandText) }
                 }
+            }
+            ACTION_STOP_CAPTURE -> {
+                stopRequested = true
+                handsFreeActive = false
+                cancelPendingRearm()
+                stopDirectCapture()
+                updateHud("Paused", isListening = false, isBlocked = false)
             }
             ACTION_CAPTURE_ENDED -> {
                 val wasSilent = intent.getBooleanExtra(EXTRA_WAS_SILENT, false)
@@ -232,17 +279,54 @@ class FloatingOrbService : Service() {
                     handsFreeActive = false
                     cancelPendingRearm()
                 } else if (handsFreeActive && continuousEnabled && !stopRequested && !isGuardActive()) {
-                    // NEVER silently turn off! Keep listening hands-free with gentle backoff.
-                    val retryDelay = when {
-                        needsBackoff -> 1150L
-                        wasSilent -> 350L
-                        else -> 500L
+                    if (needsBackoff) consecutiveHardErrors++ else consecutiveHardErrors = 0
+                    if (consecutiveHardErrors >= 2) {
+                        handsFreeActive = false
+                        cancelPendingRearm()
+                        updateHud("Tap mic to speak", isListening = false, isBlocked = false)
+                    } else {
+                        val retryDelay = when {
+                            needsBackoff -> 1400L
+                            wasSilent -> 750L
+                            else -> 800L
+                        }
+                        scheduleVoiceRearm(retryDelay, streak)
                     }
-                    scheduleVoiceRearm(retryDelay, streak)
                 }
             }
         }
         return START_STICKY
+    }
+
+    private fun runBuiltInCursorDemo() {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(360f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(640f)
+        val hasAccess = MacDiveAccessibilityService.instance != null
+        val t1 = Rect((w * 0.14f).toInt(), (h * 0.28f).toInt(), (w * 0.48f).toInt(), (h * 0.36f).toInt())
+        val t2 = Rect((w * 0.50f).toInt(), (h * 0.43f).toInt(), (w * 0.88f).toInt(), (h * 0.51f).toInt())
+
+        cursorView?.setAgentBorderActive(true)
+        cursorView?.animateMoveOnly(t1.exactCenterX(), t1.exactCenterY(), "Scanning screen…", t1)
+        updateHud("Cursor test…", isListening = false, isBlocked = false)
+
+        mainHandler.postDelayed({
+            cursorView?.animateMoveAndTap(
+                t2.exactCenterX(),
+                t2.exactCenterY(),
+                if (hasAccess) "Target locked" else "Enable Control",
+                t2,
+            )
+        }, 620L)
+
+        mainHandler.postDelayed({
+            cursorView?.animateSwipe(w * 0.5f, h * 0.68f, w * 0.5f, h * 0.38f, "Scroll ready", 420L)
+        }, 1450L)
+
+        mainHandler.postDelayed({
+            cursorView?.setAgentBorderActive(false)
+            updateHud(if (hasAccess) "Ready" else "Enable Control", isListening = false, isBlocked = false)
+        }, 2250L)
     }
 
     private fun isGuardActive(): Boolean {
@@ -272,8 +356,10 @@ class FloatingOrbService : Service() {
         if (!continuousEnabled || !handsFreeActive || stopRequested || isGuardActive() || isTtsSpeaking) return
         pendingRearmRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
-            if (!stopRequested && handsFreeActive && continuousEnabled && !isGuardActive() && !isTtsSpeaking && !VoiceCaptureActivity.isCaptureActive) {
-                launchIsolatedVoiceCapture(nextStreak)
+            if (!stopRequested && handsFreeActive && continuousEnabled && !isGuardActive() && !isTtsSpeaking &&
+                !directActive && !VoiceCaptureActivity.isCaptureActive
+            ) {
+                startDirectOrFallbackCapture(nextStreak)
             }
         }
         pendingRearmRunnable = runnable
@@ -281,10 +367,243 @@ class FloatingOrbService : Service() {
     }
 
     private fun startOrResumeHandsFree() {
+        if (directActive || VoiceCaptureActivity.isCaptureActive) {
+            stopRequested = true
+            handsFreeActive = false
+            cancelPendingRearm()
+            stopDirectCapture()
+            updateHud("Paused", isListening = false, isBlocked = false)
+            return
+        }
         stopRequested = false
+        consecutiveHardErrors = 0
         handsFreeActive = continuousEnabled
         cancelPendingRearm()
-        launchIsolatedVoiceCapture(0)
+        startDirectOrFallbackCapture(0)
+    }
+
+    private fun startDirectOrFallbackCapture(silentStreak: Int = 0) {
+        // Ensure in-app VoiceManager releases the mic so both never contend
+        VoiceManager.stopActiveIfAny()
+
+        if (isTtsSpeaking) {
+            runCatching { textToSpeech?.stop() }
+            isTtsSpeaking = false
+        }
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            handsFreeActive = false
+            updateHud("Grant mic permission", isListening = false, isBlocked = true)
+            cursorView?.wakeIdle("Mic permission needed")
+            return
+        }
+
+        val hasStandard = SpeechRecognizer.isRecognitionAvailable(this)
+        val hasOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)
+
+        if (!hasStandard && !hasOnDevice) {
+            launchIsolatedVoiceCapture(silentStreak)
+            return
+        }
+
+        // Upgrade foreground service type dynamically to include microphone if API 34+
+        ensureForegroundNotificationWithMicIfPermitted()
+
+        directTriedStandard = false
+        directTriedLocale = false
+        directTriedExplicit = false
+        val preferOnDevice = !hasStandard && hasOnDevice
+        scheduleDirectStart(activeLocaleTag, preferOnDevice, useExplicit = false, gapMs = 120L, silentStreak = silentStreak)
+    }
+
+    private fun scheduleDirectStart(
+        localeTag: String,
+        useOnDevice: Boolean,
+        useExplicit: Boolean,
+        gapMs: Long,
+        silentStreak: Int,
+    ) {
+        if (stopRequested || isGuardActive()) return
+        directSessionGen++
+        pendingDirectStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        val hadPrev = directRecognizer != null
+        destroyDirectRecognizer()
+        val gen = directSessionGen
+        val wait = if (hadPrev) gapMs.coerceAtLeast(180L) else gapMs
+        directActive = true
+        updateHud("Sun raha hoon…", isListening = true, isBlocked = false)
+        cursorView?.wakeIdle("Listening…")
+        val r = Runnable {
+            if (gen == directSessionGen && !stopRequested && !isGuardActive()) {
+                runDirectSpeechRecognizer(localeTag, useOnDevice, useExplicit, gen, silentStreak)
+            }
+        }
+        pendingDirectStartRunnable = r
+        mainHandler.postDelayed(r, wait)
+    }
+
+    private fun runDirectSpeechRecognizer(
+        localeTag: String,
+        useOnDevice: Boolean,
+        useExplicit: Boolean,
+        expectedGen: Int,
+        silentStreak: Int,
+    ) {
+        directReceivedReady = false
+        directReceivedPartial = false
+        try {
+            val recognizer = VoiceManager.createBestRecognizer(
+                context = applicationContext,
+                useOnDevice = useOnDevice,
+                preferExplicitService = useExplicit,
+            )
+            directRecognizer = recognizer.apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        if (expectedGen != directSessionGen) return
+                        directReceivedReady = true
+                        consecutiveHardErrors = 0
+                        updateHud("Boliye…", isListening = true, isBlocked = false)
+                        cursorView?.wakeIdle("Boliye…")
+                    }
+
+                    override fun onBeginningOfSpeech() = Unit
+                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onEndOfSpeech() {
+                        if (expectedGen != directSessionGen) return
+                        updateHud("Samajh raha hoon…", isListening = false, isBlocked = false)
+                    }
+
+                    override fun onError(error: Int) {
+                        if (expectedGen != directSessionGen) return
+                        if ((error == 13 || error == 12 || error == 14 || error == 11) && useOnDevice && !directTriedStandard) {
+                            directTriedStandard = true
+                            scheduleDirectStart(localeTag, useOnDevice = false, useExplicit = false, gapMs = 200L, silentStreak = silentStreak)
+                            return
+                        }
+                        if ((error == 13 || error == 12) && !directTriedLocale) {
+                            directTriedLocale = true
+                            val alt = VoiceManager.fallbackLocale(localeTag)
+                            if (!alt.equals(localeTag, ignoreCase = true)) {
+                                scheduleDirectStart(alt, useOnDevice = false, useExplicit = false, gapMs = 200L, silentStreak = silentStreak)
+                                return
+                            }
+                        }
+
+                        val isHardOpenError = error == SpeechRecognizer.ERROR_CLIENT ||
+                            error == SpeechRecognizer.ERROR_AUDIO ||
+                            error == SpeechRecognizer.ERROR_SERVER ||
+                            error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                            error == 12 || error == 13
+
+                        if (isHardOpenError && !directReceivedReady && !directTriedExplicit) {
+                            val explicit = VoiceManager.resolvePreferredRecognitionService(applicationContext)
+                            if (explicit != null) {
+                                directTriedExplicit = true
+                                scheduleDirectStart(localeTag, useOnDevice = false, useExplicit = true, gapMs = 240L, silentStreak = silentStreak)
+                                return
+                            }
+                        }
+
+                        directActive = false
+                        destroyDirectRecognizer()
+
+                        // If direct background-service capture failed immediately before opening the mic,
+                        // gracefully fall back to VoiceCaptureActivity (which also has the OS dialog fallback).
+                        if (isHardOpenError && !directReceivedReady && !directReceivedPartial &&
+                            error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS &&
+                            consecutiveHardErrors < 1
+                        ) {
+                            consecutiveHardErrors++
+                            launchIsolatedVoiceCapture(silentStreak)
+                            return
+                        }
+
+                        val isSilent = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        val isStop = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+                            error == 12 || error == 13
+                        if (isStop) {
+                            handsFreeActive = false
+                            updateHud(if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) "Mic permission dein" else "Voice pack lagayein", isListening = false, isBlocked = true)
+                            return
+                        }
+                        if (isHardOpenError) consecutiveHardErrors++ else consecutiveHardErrors = 0
+                        if (handsFreeActive && continuousEnabled && !stopRequested && !isGuardActive() && consecutiveHardErrors < 2) {
+                            updateHud("Sun raha hoon…", isListening = true, isBlocked = false)
+                            scheduleVoiceRearm(if (isSilent) 750L else 1400L, if (isSilent) silentStreak + 1 else 0)
+                        } else {
+                            handsFreeActive = false
+                            updateHud(if (isSilent) "Tap mic to speak" else "Mic retry — tap", isListening = false, isBlocked = false)
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        if (expectedGen != directSessionGen) return
+                        directActive = false
+                        destroyDirectRecognizer()
+                        consecutiveHardErrors = 0
+                        val rawSpoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        val spoken = HinglishTransliterator.toHinglish(rawSpoken)
+                        if (spoken.isNotEmpty()) {
+                            CursorAgentBus.emit(CursorAgentEvent.LiveTranscript(userText = spoken, isListening = false))
+                            serviceScope.launch { executeOverlayCommand(spoken) }
+                        } else if (handsFreeActive && continuousEnabled && !stopRequested && !isGuardActive()) {
+                            scheduleVoiceRearm(750L, silentStreak + 1)
+                        } else {
+                            updateHud("Ready", isListening = false, isBlocked = false)
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (expectedGen != directSessionGen) return
+                        val rawPartial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        val partial = HinglishTransliterator.toHinglish(rawPartial)
+                        if (partial.isNotEmpty()) {
+                            directReceivedPartial = true
+                            consecutiveHardErrors = 0
+                            CursorAgentBus.emit(CursorAgentEvent.LiveTranscript(userText = partial, isListening = true))
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+            }
+
+            val intent = VoiceManager.buildRecognitionIntent(
+                callingPackage = packageName,
+                localeTag = localeTag,
+                preferOffline = useOnDevice,
+            )
+            directRecognizer?.startListening(intent)
+        } catch (_: Exception) {
+            directActive = false
+            destroyDirectRecognizer()
+            launchIsolatedVoiceCapture(silentStreak)
+        }
+    }
+
+    private fun stopDirectCapture() {
+        directSessionGen++
+        pendingDirectStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingDirectStartRunnable = null
+        directActive = false
+        destroyDirectRecognizer()
+    }
+
+    private fun destroyDirectRecognizer() {
+        val old = directRecognizer
+        directRecognizer = null
+        if (old != null) {
+            runCatching { old.cancel() }
+            runCatching { old.destroy() }
+        }
     }
 
     private fun launchIsolatedVoiceCapture(silentStreak: Int = 0) {
@@ -306,7 +625,7 @@ class FloatingOrbService : Service() {
         if (isSelfEcho(rawText)) {
             updateHud(if (handsFreeActive) "Listening…" else "Ready", isListening = handsFreeActive, isBlocked = false)
             if (handsFreeActive && continuousEnabled && !stopRequested && !isGuardActive()) {
-                scheduleVoiceRearm(750L, 0)
+                scheduleVoiceRearm(850L, 0)
             }
             return
         }
@@ -325,6 +644,7 @@ class FloatingOrbService : Service() {
         ) {
             stopRequested = true
             handsFreeActive = false
+            stopDirectCapture()
             AutonomousAgent.cancel()
             runCatching { textToSpeech?.stop() }
             val bye = HindiSpeechFormatter.listeningStoppedReply(s.voiceLanguage)
@@ -334,7 +654,6 @@ class FloatingOrbService : Service() {
             return
         }
 
-        // Fast local path for overlay toggle / system assistant / call / sms (stops hands-free safely)
         val firstParsed = CommandParser.parse(rawText, s.activeEngine, s.bankingGuardEnabled)
         var lastReply: String
         var lastBlocked = false
@@ -344,10 +663,15 @@ class FloatingOrbService : Service() {
                 if (!firstParsed.enable) {
                     stopRequested = true
                     handsFreeActive = false
+                    stopDirectCapture()
                     AutonomousAgent.cancel()
                     stopSelf()
                 }
                 lastReply = if (firstParsed.enable) "Cursor active hai." else "Live cursor band kar diya."
+            }
+            is ParsedCommand.CursorDemo -> {
+                runBuiltInCursorDemo()
+                lastReply = "Live cursor test complete."
             }
             is ParsedCommand.OpenSystemAssistant -> {
                 stopRequested = true
@@ -373,24 +697,30 @@ class FloatingOrbService : Service() {
                 lastReply = "Tasks schedule karne ke liye MACdive app kholo."
             }
             else -> {
-                // Autonomous Observe -> Decide -> Act -> Verify loop (also handles fast deterministic rules!)
                 updateHud("Working…", isListening = false, isBlocked = false)
-                val outcome = AutonomousAgent.runGoal(
-                    goal = rawText,
-                    settings = s,
-                    deviceController = deviceController,
-                ) { step ->
-                    updateHud(step.title.take(18), isListening = false, isBlocked = false)
+                cursorView?.setAgentBorderActive(true)
+                try {
+                    val outcome = AutonomousAgent.runGoal(
+                        goal = rawText,
+                        settings = s,
+                        deviceController = deviceController,
+                    ) { step ->
+                        updateHud(step.title.take(18), isListening = false, isBlocked = false)
+                    }
+                    lastReply = outcome.reply
+                    lastBlocked = outcome.blocked
+                } finally {
+                    cursorView?.setAgentBorderActive(false)
                 }
-                lastReply = outcome.reply
-                lastBlocked = outcome.blocked
             }
         }
 
-        val safeReply = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(lastReply) else lastReply
+        val safeReply = HinglishTransliterator.toHinglish(
+            if (s.redactSensitiveEnabled) PrivacyRedactor.redact(lastReply) else lastReply
+        )
         repository.addLog(safeReply, isUser = false, isBlocked = lastBlocked, actionLabel = "CURSOR")
         showTranscriptOverlay(
-            userText = userLog,
+            userText = HinglishTransliterator.toHinglish(userLog),
             replyText = safeReply,
             autoHideMs = if (handsFreeActive) 6500L else 5500L,
         )
@@ -400,7 +730,6 @@ class FloatingOrbService : Service() {
         }
         lastReply = safeReply
 
-        // Stay continuously ON hands-free as long as user hasn't stopped it or entered a protected app!
         val allowAutoRearm = s.continuousListeningEnabled &&
             handsFreeActive &&
             !stopRequested &&
@@ -412,12 +741,11 @@ class FloatingOrbService : Service() {
             lastSpokenText = "$lastReply $formatted"
             lastSpokenAtMs = System.currentTimeMillis()
             speakOut(lastReply, s.voiceLanguage, s.speechRate, true)
-            // Generous fallback ONLY if TTS engine never invokes onStart/onDone
             if (allowAutoRearm) {
                 scheduleVoiceRearm(8_500L, 0)
             }
         } else if (allowAutoRearm) {
-            scheduleVoiceRearm(650L, 0)
+            scheduleVoiceRearm(850L, 0)
         }
     }
 
@@ -435,8 +763,8 @@ class FloatingOrbService : Service() {
 
     private fun showTranscriptOverlay(userText: String, replyText: String, autoHideMs: Long?) {
         mainHandler.removeCallbacks(hideTranscriptRunnable)
-        val cleanUser = userText.trim()
-        val cleanReply = replyText.trim()
+        val cleanUser = HinglishTransliterator.toHinglish(userText.trim())
+        val cleanReply = HinglishTransliterator.toHinglish(replyText.trim())
         if (cleanUser.isEmpty() && cleanReply.isEmpty()) {
             transcriptCardView?.visibility = View.GONE
             return
@@ -484,7 +812,7 @@ class FloatingOrbService : Service() {
         )
     }
 
-    private fun startForegroundNotification() {
+    private fun buildNotification() = run {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (nm.getNotificationChannel(ORB_CHANNEL_ID) == null) {
@@ -506,14 +834,48 @@ class FloatingOrbService : Service() {
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(this, ORB_CHANNEL_ID)
+        NotificationCompat.Builder(this, ORB_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("MACdive Live Cursor Active")
             .setContentText("Hands-free voice control running right over your current app.")
             .setOngoing(true)
             .setContentIntent(pi)
             .build()
-        startForeground(ORB_NOTIFICATION_ID, notification)
+    }
+
+    private fun startForegroundNotification() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            val type = if (hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            val started = runCatching { startForeground(ORB_NOTIFICATION_ID, notification, type) }.isSuccess
+            if (!started) {
+                runCatching { startForeground(ORB_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
+                    .onFailure { startForeground(ORB_NOTIFICATION_ID, notification) }
+            }
+        } else {
+            startForeground(ORB_NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun ensureForegroundNotificationWithMicIfPermitted() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasMic) return
+        val notification = buildNotification()
+        runCatching {
+            startForeground(
+                ORB_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        }
     }
 
     private fun attachCursorOverlay() {
@@ -560,7 +922,6 @@ class FloatingOrbService : Service() {
             textSize = 13f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             maxLines = 6
-            // Never truncate spoken text with ellipsis!
             ellipsize = null
         }
         val replyTv = TextView(this).apply {
@@ -642,7 +1003,7 @@ class FloatingOrbService : Service() {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            maxWidth = (112 * density).toInt()
+            maxWidth = (122 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -661,7 +1022,7 @@ class FloatingOrbService : Service() {
             setPadding(p, p, p, p)
             setImageResource(android.R.drawable.ic_btn_speak_now)
             setColorFilter(Color.parseColor("#67E8F9"))
-            contentDescription = "Start or resume continuous voice control"
+            contentDescription = "Start or pause continuous voice control"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#0D1E2E"))
@@ -682,6 +1043,7 @@ class FloatingOrbService : Service() {
             setOnClickListener {
                 stopRequested = true
                 handsFreeActive = false
+                stopDirectCapture()
                 AutonomousAgent.cancel()
                 cancelPendingRearm()
                 stopSelf()
@@ -761,9 +1123,11 @@ class FloatingOrbService : Service() {
         super.onDestroy()
         stopRequested = true
         handsFreeActive = false
+        stopDirectCapture()
         cancelPendingRearm()
         mainHandler.removeCallbacks(hideTranscriptRunnable)
         serviceScope.cancel()
+        cursorView?.release()
         runCatching { textToSpeech?.stop(); textToSpeech?.shutdown() }
         runCatching { cursorView?.let { windowManager?.removeView(it) } }
         runCatching { transcriptCardView?.let { windowManager?.removeView(it) } }
@@ -779,6 +1143,7 @@ class FloatingOrbService : Service() {
         const val ORB_NOTIFICATION_ID = 2001
         const val EXTRA_START_VOICE = "extra_start_voice"
         const val ACTION_EXECUTE_VOICE = "com.example.action.EXECUTE_VOICE"
+        const val ACTION_STOP_CAPTURE = "com.example.action.STOP_CAPTURE"
         const val ACTION_CAPTURE_ENDED = "com.example.action.CAPTURE_ENDED"
         const val EXTRA_COMMAND_TEXT = "extra_command_text"
         const val EXTRA_WAS_SILENT = "extra_was_silent"
@@ -794,6 +1159,14 @@ class FloatingOrbService : Service() {
             }
         }
 
+        fun stopCapture(context: Context) {
+            if (!GuardRuntimeState.orbServiceRunning.value) return
+            val intent = Intent(context, FloatingOrbService::class.java).apply {
+                action = ACTION_STOP_CAPTURE
+            }
+            runCatching { context.startService(intent) }
+        }
+
         fun stop(context: Context) {
             context.stopService(Intent(context, FloatingOrbService::class.java))
         }
@@ -801,69 +1174,107 @@ class FloatingOrbService : Service() {
 }
 
 /**
- * Full-screen pass-through transparent Canvas rendering a human-like curved-motion glowing cursor,
- * gentle idle fade, natural press-scale dip on tap, expanding cyan contact ripple, swipe trail,
- * and optional translucent speech/action pill directly beside the pointer.
+ * Full-screen pass-through transparent Canvas rendering a precision live computer-use cursor:
+ * - Softly breathing resting aura (never mysteriously invisible while active)
+ * - Subtle full-screen cyan edge glow border while an agent task is actively controlling the screen
+ * - Animated target highlight bounding box framing the UI button before/during tap
+ * - Organic curved bezier glide, brief target dwell, press-scale dip, and dual concentric cyan ripples
+ * - Tapered comet trail for swipes and crisp translucent status pill beside the pointer
  */
 private class GlowingCursorOverlayView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
-    private var cursorX = resources.displayMetrics.widthPixels * 0.5f
-    private var cursorY = resources.displayMetrics.heightPixels * 0.45f
+    private var cursorX = resources.displayMetrics.widthPixels * 0.62f
+    private var cursorY = resources.displayMetrics.heightPixels * 0.42f
     private var pointerScale = 1f
-    private var overallAlpha = 0.0f // Starts calmly hidden until first action
+    private var overallAlpha = 0.88f
     private var rippleProgress = 1f
     private var swipeTrailAlpha = 0f
     private var swipeStartX = 0f
     private var swipeStartY = 0f
-    private var actionLabel = ""
-    private var labelAlpha = 0f
+    private var actionLabel = "Ready"
+    private var labelAlpha = 0.9f
     private var bubbleEnabled = true
 
-    private val idleHideRunnable = Runnable {
-        fadeOverallTo(0.0f, 520L)
-        labelAlpha = 0f
-        invalidate()
+    private var agentBorderAlpha = 0f
+    private var pulsePhase = 0f
+
+    private var targetBoxRect: RectF? = null
+    private var targetBoxAlpha = 0f
+
+    private val idleDimRunnable = Runnable {
+        fadeOverallTo(0.48f, 650L)
+        fadeLabelTo(0f, 450L)
     }
 
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#4D22D3EE")
-        style = Paint.Style.FILL
+    private val hideTargetBoxRunnable = Runnable {
+        fadeTargetBoxTo(0f, 320L)
     }
+
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#22D3EE")
         style = Paint.Style.STROKE
-        strokeWidth = 2.2f * density
+        strokeWidth = 2.1f * density
+    }
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#67E8F9")
         style = Paint.Style.STROKE
-        strokeWidth = 2.8f * density
+        strokeWidth = 2.6f * density
+    }
+    private val innerRipplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#A5F3FC")
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f * density
     }
     private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#8822D3EE")
         style = Paint.Style.STROKE
-        strokeWidth = 5f * density
+        strokeWidth = 6f * density
         strokeCap = Paint.Cap.ROUND
+    }
+    private val targetFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#22D3EE")
+        style = Paint.Style.FILL
+    }
+    private val targetStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#67E8F9")
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f * density
+    }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#22D3EE")
+        style = Paint.Style.STROKE
+        strokeWidth = 6f * density
+    }
+    private val outerBorderGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#22D3EE")
+        style = Paint.Style.STROKE
+        strokeWidth = 18f * density
     }
     private val arrowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#22D3EE")
         style = Paint.Style.FILL
     }
+    private val arrowShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#70020617")
+        style = Paint.Style.FILL
+    }
     private val arrowStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F0F9FF")
+        color = Color.parseColor("#F8FAFC")
         style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
+        strokeWidth = 2.0f * density
         strokeJoin = Paint.Join.ROUND
     }
     private val tagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#EB0A0F18")
+        color = Color.parseColor("#F00A101B")
         style = Paint.Style.FILL
     }
     private val tagBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#9922D3EE")
+        color = Color.parseColor("#AA22D3EE")
         style = Paint.Style.STROKE
-        strokeWidth = 1.2f * density
+        strokeWidth = 1.25f * density
     }
     private val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E0F2FE")
@@ -874,6 +1285,21 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
     private var moveAnimator: ValueAnimator? = null
     private var rippleAnimator: ValueAnimator? = null
     private var alphaAnimator: ValueAnimator? = null
+    private var labelAnimator: ValueAnimator? = null
+    private var borderAnimator: ValueAnimator? = null
+    private var targetBoxAnimator: ValueAnimator? = null
+    private val pulseAnimator: ValueAnimator = ValueAnimator.ofFloat(0f, (Math.PI * 2).toFloat()).apply {
+        duration = 2800L
+        repeatCount = ValueAnimator.INFINITE
+        interpolator = LinearInterpolator()
+        addUpdateListener {
+            pulsePhase = it.animatedValue as Float
+            if (overallAlpha > 0.05f || agentBorderAlpha > 0.02f) {
+                invalidate()
+            }
+        }
+        start()
+    }
 
     fun setBubbleEnabled(enabled: Boolean) {
         bubbleEnabled = enabled
@@ -881,39 +1307,66 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun wakeIdle(label: String = "Ready") {
+        wakeUp()
+        if (bubbleEnabled && label.isNotBlank()) {
+            actionLabel = label
+            fadeLabelTo(1f, 180L)
+        }
+        invalidate()
+        scheduleIdleDim(3200L)
+    }
+
+    fun setAgentBorderActive(active: Boolean) {
+        borderAnimator?.cancel()
+        val start = agentBorderAlpha
+        val target = if (active) 1f else 0f
+        borderAnimator = ValueAnimator.ofFloat(start, target).apply {
+            duration = if (active) 240L else 480L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                agentBorderAlpha = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+        if (active) wakeUp()
+    }
+
     fun setLiveSpeechCaption(text: String) {
         if (!bubbleEnabled) return
         actionLabel = text
-        labelAlpha = 1f
+        fadeLabelTo(1f, 160L)
         wakeUp()
         invalidate()
-        scheduleIdleFade(3200L)
+        scheduleIdleDim(3400L)
     }
 
-    fun animateMoveOnly(targetX: Float, targetY: Float, label: String) {
+    fun animateMoveOnly(targetX: Float, targetY: Float, label: String, bounds: Rect? = null) {
         wakeUp()
         if (bubbleEnabled) {
             actionLabel = label
-            labelAlpha = 1f
+            fadeLabelTo(1f, 140L)
         }
+        showTargetBounds(bounds, autoHideMs = 1100L)
         swipeTrailAlpha = 0f
         animateCurvedPath(targetX, targetY) {
-            scheduleIdleFade(2600L)
+            scheduleIdleDim(2800L)
         }
     }
 
-    fun animateMoveAndTap(targetX: Float, targetY: Float, label: String) {
+    fun animateMoveAndTap(targetX: Float, targetY: Float, label: String, bounds: Rect? = null) {
         wakeUp()
         if (bubbleEnabled) {
             actionLabel = label
-            labelAlpha = 1f
+            fadeLabelTo(1f, 140L)
         }
+        showTargetBounds(bounds, autoHideMs = 950L)
         swipeTrailAlpha = 0f
         animateCurvedPath(targetX, targetY) {
-            // Human-like tiny dwell + press dip + ripple release
             postDelayed({
                 triggerPressAndRipple()
-                scheduleIdleFade(2800L)
+                scheduleIdleDim(2900L)
             }, 65L)
         }
     }
@@ -922,8 +1375,9 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
         wakeUp()
         if (bubbleEnabled) {
             actionLabel = label
-            labelAlpha = 1f
+            fadeLabelTo(1f, 140L)
         }
+        hideTargetBoxImmediately()
         swipeStartX = sx
         swipeStartY = sy
         swipeTrailAlpha = 1f
@@ -943,12 +1397,35 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     swipeTrailAlpha = 0f
-                    scheduleIdleFade(2400L)
+                    scheduleIdleDim(2600L)
                     invalidate()
                 }
             })
             start()
         }
+    }
+
+    private fun showTargetBounds(bounds: Rect?, autoHideMs: Long) {
+        removeCallbacks(hideTargetBoxRunnable)
+        if (bounds == null || bounds.width() <= 6 || bounds.height() <= 6) {
+            fadeTargetBoxTo(0f, 180L)
+            return
+        }
+        val pad = 4f * density
+        targetBoxRect = RectF(
+            (bounds.left - pad).coerceAtLeast(4f),
+            (bounds.top - pad).coerceAtLeast(4f),
+            (bounds.right + pad).coerceAtMost((width.takeIf { it > 0 } ?: 1080) - 4f),
+            (bounds.bottom + pad).coerceAtMost((height.takeIf { it > 0 } ?: 2400) - 4f),
+        )
+        fadeTargetBoxTo(1f, 180L)
+        postDelayed(hideTargetBoxRunnable, autoHideMs)
+    }
+
+    private fun hideTargetBoxImmediately() {
+        removeCallbacks(hideTargetBoxRunnable)
+        targetBoxAlpha = 0f
+        targetBoxRect = null
     }
 
     private fun animateCurvedPath(tx: Float, ty: Float, onEnd: () -> Unit) {
@@ -965,17 +1442,16 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
             onEnd()
             return
         }
-        // Subtle organic perpendicular arc so motion mimics natural human hand movement
-        val arcOffset = (dist * 0.14f).coerceIn(18f, 88f)
+        val arcOffset = (dist * 0.14f).coerceIn(18f, 92f)
         val nx = -dy / dist
         val ny = dx / dist
         val ctrlX = (sx + tx) * 0.5f + nx * arcOffset
         val ctrlY = (sy + ty) * 0.5f + ny * arcOffset
-        val dur = (320f + dist * 0.28f).toLong().coerceIn(340L, 620L)
+        val dur = (300f + dist * 0.26f).toLong().coerceIn(320L, 600L)
 
         moveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = dur
-            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            interpolator = PathInterpolator(0.35f, 0f, 0.2f, 1f)
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
                 val inv = 1f - t
@@ -995,15 +1471,15 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
     private fun triggerPressAndRipple() {
         rippleAnimator?.cancel()
         rippleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 540L
+            duration = 600L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
                 rippleProgress = f
                 pointerScale = when {
-                    f < 0.2f -> 1f - (f / 0.2f) * 0.16f
-                    f < 0.45f -> 0.84f + ((f - 0.2f) / 0.25f) * 0.20f
-                    else -> 1.04f - ((f - 0.45f) / 0.55f) * 0.04f
+                    f < 0.2f -> 1f - (f / 0.2f) * 0.18f
+                    f < 0.46f -> 0.82f + ((f - 0.2f) / 0.26f) * 0.22f
+                    else -> 1.04f - ((f - 0.46f) / 0.54f) * 0.04f
                 }
                 invalidate()
             }
@@ -1012,13 +1488,13 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
     }
 
     private fun wakeUp() {
-        removeCallbacks(idleHideRunnable)
+        removeCallbacks(idleDimRunnable)
         fadeOverallTo(1f, 160L)
     }
 
-    private fun scheduleIdleFade(delayMs: Long) {
-        removeCallbacks(idleHideRunnable)
-        postDelayed(idleHideRunnable, delayMs)
+    private fun scheduleIdleDim(delayMs: Long) {
+        removeCallbacks(idleDimRunnable)
+        postDelayed(idleDimRunnable, delayMs)
     }
 
     private fun fadeOverallTo(target: Float, durationMs: Long) {
@@ -1034,47 +1510,150 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
         }
     }
 
+    private fun fadeLabelTo(target: Float, durationMs: Long) {
+        labelAnimator?.cancel()
+        val start = labelAlpha
+        labelAnimator = ValueAnimator.ofFloat(start, target).apply {
+            duration = durationMs
+            addUpdateListener {
+                labelAlpha = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun fadeTargetBoxTo(target: Float, durationMs: Long) {
+        targetBoxAnimator?.cancel()
+        val start = targetBoxAlpha
+        targetBoxAnimator = ValueAnimator.ofFloat(start, target).apply {
+            duration = durationMs
+            addUpdateListener {
+                targetBoxAlpha = it.animatedValue as Float
+                if (targetBoxAlpha <= 0.01f && target == 0f) {
+                    targetBoxRect = null
+                }
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    fun release() {
+        removeCallbacks(idleDimRunnable)
+        removeCallbacks(hideTargetBoxRunnable)
+        pulseAnimator.cancel()
+        moveAnimator?.cancel()
+        rippleAnimator?.cancel()
+        alphaAnimator?.cancel()
+        labelAnimator?.cancel()
+        borderAnimator?.cancel()
+        targetBoxAnimator?.cancel()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (overallAlpha <= 0.02f) return
+        val breathe = 0.5f + 0.5f * sin(pulsePhase.toDouble()).toFloat()
 
+        // 1. Ambient glowing screen border while the autonomous agent is actively controlling the device
+        if (agentBorderAlpha > 0.01f && width > 0 && height > 0) {
+            val edgeRect = RectF(2f * density, 2f * density, width - 2f * density, height - 2f * density)
+            val corner = 26f * density
+            val glowAlpha = ((48 + breathe * 42) * agentBorderAlpha).toInt().coerceIn(0, 255)
+            val lineAlpha = ((145 + breathe * 65) * agentBorderAlpha).toInt().coerceIn(0, 255)
+            outerBorderGlowPaint.alpha = glowAlpha
+            borderPaint.alpha = lineAlpha
+            canvas.drawRoundRect(edgeRect, corner, corner, outerBorderGlowPaint)
+            canvas.drawRoundRect(edgeRect, corner, corner, borderPaint)
+        }
+
+        if (overallAlpha <= 0.02f) return
         val alphaInt = (overallAlpha * 255).toInt().coerceIn(0, 255)
 
+        // 2. Animated bounding highlight box around the target UI element
+        val tBox = targetBoxRect
+        if (tBox != null && targetBoxAlpha > 0.02f) {
+            val r = 14f * density
+            targetFillPaint.alpha = (38 * targetBoxAlpha * overallAlpha).toInt().coerceIn(0, 255)
+            targetStrokePaint.alpha = ((175 + breathe * 60) * targetBoxAlpha * overallAlpha).toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(tBox, r, r, targetFillPaint)
+            canvas.drawRoundRect(tBox, r, r, targetStrokePaint)
+        }
+
+        // 3. Tapered cyan comet trail for swipes & reels
         if (swipeTrailAlpha > 0f) {
-            trailPaint.alpha = (swipeTrailAlpha * 190 * overallAlpha).toInt()
+            trailPaint.shader = LinearGradient(
+                swipeStartX,
+                swipeStartY,
+                cursorX,
+                cursorY,
+                Color.argb(0, 34, 211, 238),
+                Color.argb((215 * swipeTrailAlpha * overallAlpha).toInt().coerceIn(0, 255), 103, 232, 249),
+                Shader.TileMode.CLAMP,
+            )
             canvas.drawLine(swipeStartX, swipeStartY, cursorX, cursorY, trailPaint)
         }
 
+        // 4. Dual concentric expanding tap contact ripples
         if (rippleProgress < 1f) {
-            val r = (12f + rippleProgress * 44f) * density
-            ripplePaint.alpha = ((1f - rippleProgress) * 255 * overallAlpha).toInt()
-            canvas.drawCircle(cursorX, cursorY, r, ripplePaint)
+            val outerR = (10f + rippleProgress * 48f) * density
+            ripplePaint.alpha = ((1f - rippleProgress) * 255 * overallAlpha).toInt().coerceIn(0, 255)
+            canvas.drawCircle(cursorX, cursorY, outerR, ripplePaint)
+
+            val innerP = (rippleProgress * 1.25f).coerceIn(0f, 1f)
+            if (innerP < 1f) {
+                val innerR = (6f + innerP * 26f) * density
+                innerRipplePaint.alpha = ((1f - innerP) * 220 * overallAlpha).toInt().coerceIn(0, 255)
+                canvas.drawCircle(cursorX, cursorY, innerR, innerRipplePaint)
+            }
         }
 
-        glowPaint.alpha = (75 * overallAlpha).toInt()
-        ringPaint.alpha = alphaInt
-        canvas.drawCircle(cursorX, cursorY, 17f * density * pointerScale, glowPaint)
+        // 5. Soft breathing radial aura around pointer hotspot
+        val haloRadius = (20f + breathe * 6f) * density * pointerScale
+        haloPaint.shader = RadialGradient(
+            cursorX,
+            cursorY,
+            haloRadius,
+            intArrayOf(
+                Color.argb((120 * overallAlpha).toInt().coerceIn(0, 255), 34, 211, 238),
+                Color.argb(0, 34, 211, 238),
+            ),
+            null,
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawCircle(cursorX, cursorY, haloRadius, haloPaint)
+
+        ringPaint.alpha = ((160 + breathe * 70) * overallAlpha).toInt().coerceIn(0, 255)
         canvas.drawCircle(cursorX, cursorY, 8.5f * density * pointerScale, ringPaint)
+
+        // 6. Crisp precision arrow pointer with subtle drop shadow
+        val arrow = Path().apply {
+            moveTo(0f, 0f)
+            lineTo(4.2f * density, 24.5f * density)
+            lineTo(10.8f * density, 17.8f * density)
+            lineTo(20.6f * density, 16.2f * density)
+            close()
+        }
+        canvas.save()
+        canvas.translate(cursorX + 1.5f * density, cursorY + 2.5f * density)
+        canvas.scale(pointerScale, pointerScale)
+        arrowShadowPaint.alpha = (110 * overallAlpha).toInt().coerceIn(0, 255)
+        canvas.drawPath(arrow, arrowShadowPaint)
+        canvas.restore()
 
         canvas.save()
         canvas.translate(cursorX, cursorY)
         canvas.scale(pointerScale, pointerScale)
-        val arrow = Path().apply {
-            moveTo(0f, 0f)
-            lineTo(4f * density, 24f * density)
-            lineTo(10.5f * density, 17.5f * density)
-            lineTo(20f * density, 16f * density)
-            close()
-        }
         arrowFillPaint.alpha = alphaInt
         arrowStrokePaint.alpha = alphaInt
         canvas.drawPath(arrow, arrowFillPaint)
         canvas.drawPath(arrow, arrowStrokePaint)
         canvas.restore()
 
-        if (bubbleEnabled && actionLabel.isNotBlank() && labelAlpha > 0f) {
+        // 7. Translucent status pill beside pointer
+        if (bubbleEnabled && actionLabel.isNotBlank() && labelAlpha > 0.02f) {
             val textW = tagTextPaint.measureText(actionLabel)
-            val padX = 10f * density
+            val padX = 11f * density
             val tagH = 26f * density
             var left = cursorX + 24f * density
             if (left + textW + padX * 2 > width - 14f * density) {
@@ -1082,9 +1661,9 @@ private class GlowingCursorOverlayView(context: Context) : View(context) {
             }
             val top = (cursorY - 12f * density).coerceAtLeast(36f * density)
             val rect = RectF(left, top, left + textW + padX * 2, top + tagH)
-            tagBgPaint.alpha = (232 * labelAlpha * overallAlpha).toInt()
-            tagBorderPaint.alpha = (160 * labelAlpha * overallAlpha).toInt()
-            tagTextPaint.alpha = (255 * labelAlpha * overallAlpha).toInt()
+            tagBgPaint.alpha = (236 * labelAlpha * overallAlpha).toInt().coerceIn(0, 255)
+            tagBorderPaint.alpha = (175 * labelAlpha * overallAlpha).toInt().coerceIn(0, 255)
+            tagTextPaint.alpha = (255 * labelAlpha * overallAlpha).toInt().coerceIn(0, 255)
             canvas.drawRoundRect(rect, 999f, 999f, tagBgPaint)
             canvas.drawRoundRect(rect, 999f, 999f, tagBorderPaint)
             canvas.drawText(actionLabel, left + padX, top + 17f * density, tagTextPaint)

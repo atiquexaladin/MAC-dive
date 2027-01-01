@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.example.core.CursorAgentBus
 import com.example.core.CursorAgentEvent
 import com.example.core.GuardRuntimeState
+import com.example.core.HinglishTransliterator
 import com.example.core.PrivacyRedactor
 import java.util.Locale
 
@@ -255,6 +256,85 @@ class MacDiveAccessibilityService : AccessibilityService() {
         return performTapOnNode(node, "Item #$nodeId")
     }
 
+    /**
+     * Searches the currently visible screen (home screen, dock, or app drawer) for an app icon
+     * matching [rawAppQuery]. If spotted, highlights its bounding box, glides the live mouse pointer
+     * smoothly onto it, ripples, and taps it to launch — just like using a real mouse on Android!
+     */
+    fun findAndClickVisibleAppIcon(rawAppQuery: String): Boolean {
+        if (isGuardBlocking()) return false
+        val clean = HinglishTransliterator.toHinglish(rawAppQuery).trim().lowercase(Locale.ROOT)
+        if (clean.isEmpty()) return false
+
+        val aliases = buildSet {
+            add(clean)
+            when (clean) {
+                "yt" -> add("youtube")
+                "youtube" -> add("yt")
+                "insta" -> add("instagram")
+                "instagram" -> add("insta")
+                "fb" -> add("facebook")
+                "wa" -> add("whatsapp")
+                "calc" -> add("calculator")
+                "mail", "email" -> add("gmail")
+                "playstore" -> add("play store")
+                "setting" -> add("settings")
+                "map" -> add("maps")
+                "photo" -> add("photos")
+            }
+        }
+
+        val allNodes = mutableListOf<AccessibilityNodeInfo>()
+        getActiveRoots().forEach { collectNodes(it, allNodes) }
+        if (allNodes.isEmpty()) return false
+
+        val (_, screenH) = getScreenDimensions()
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestLabel = rawAppQuery.trim()
+        var bestScore = 0
+
+        for (node in allNodes) {
+            if (!node.isVisibleToUser) continue
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() < 28 || rect.height() < 28) continue
+            // Skip tiny status bar items at the very top
+            if (rect.centerY() < screenH * 0.05f || rect.centerY() > screenH * 0.96f) continue
+
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (text.isEmpty() && desc.isEmpty()) continue
+
+            for (field in listOf(text, desc)) {
+                val f = field.lowercase(Locale.ROOT).trim()
+                if (f.isEmpty() || f.length > 36) continue
+                var score = 0
+                for (a in aliases) {
+                    val s = when {
+                        f == a -> 100
+                        f.startsWith("$a ") || f.endsWith(" $a") -> 88
+                        f.contains(a) && a.length >= 3 -> 78
+                        else -> 0
+                    }
+                    if (s > score) score = s
+                }
+                if (score == 0) continue
+                val clickable = findClickableAncestor(node) ?: if (node.isClickable) node else null
+                if (clickable != null) score += 15
+                // Prefer square-ish app icon tiles / launcher items
+                if (rect.width() in 48..320 && rect.height() in 48..360) score += 6
+                if (score > bestScore && score >= 82) {
+                    bestScore = score
+                    bestNode = clickable ?: node
+                    bestLabel = field.take(22)
+                }
+            }
+        }
+
+        val target = bestNode ?: return false
+        return performTapOnNode(target, bestLabel)
+    }
+
     fun clickByQueryResult(rawQuery: String): Pair<Boolean, String> {
         if (isGuardBlocking()) {
             return false to "Blocked: protected banking/UPI app is open."
@@ -359,19 +439,31 @@ class MacDiveAccessibilityService : AccessibilityService() {
         val bounds = Rect()
         targetNode.getBoundsInScreen(bounds)
         val (screenW, screenH) = getScreenDimensions()
+        val hasValidBounds = bounds.width() > 8 && bounds.height() > 8 &&
+            bounds.bottom > 0 && bounds.top < screenH &&
+            bounds.right > 0 && bounds.left < screenW
+        if (!hasValidBounds) {
+            return runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+        }
         val cx = bounds.centerX().toFloat().coerceIn(24f, screenW - 24f)
         val cy = bounds.centerY().toFloat().coerceIn(24f, screenH - 24f)
 
-        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(cx, cy, "Tap: ${label.take(24)}"))
+        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(cx, cy, "Tap: ${label.take(24)}", Rect(bounds)))
 
         mainHandler.postDelayed({
             if (!isGuardBlocking()) {
-                val tapped = dispatchTapAt(cx, cy)
-                if (!tapped) {
+                val dispatched = dispatchTapAt(
+                    x = cx,
+                    y = cy,
+                    onCancelled = {
+                        runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                    },
+                )
+                if (!dispatched) {
                     runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
                 }
             }
-        }, 280L)
+        }, 300L)
         return true
     }
 
@@ -419,7 +511,7 @@ class MacDiveAccessibilityService : AccessibilityService() {
         val cx = bounds.centerX().toFloat().coerceIn(24f, screenW - 24f)
         val cy = bounds.centerY().toFloat().coerceIn(24f, screenH - 24f)
 
-        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(cx, cy, "Typing…"))
+        CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(cx, cy, "Typing…", Rect(bounds)))
 
         mainHandler.postDelayed({
             if (!isGuardBlocking()) {
@@ -463,19 +555,32 @@ class MacDiveAccessibilityService : AccessibilityService() {
 
         CursorAgentBus.emit(CursorAgentEvent.SwipeGesture(sx, sy, ex, ey, label))
 
+        val performScrollFallback: () -> Unit = {
+            if (dir == "DOWN" || dir == "UP" || dir == "NEXT_REEL" || dir == "PREV_REEL") {
+                val allNodes = mutableListOf<AccessibilityNodeInfo>()
+                getActiveRoots().forEach { collectNodes(it, allNodes) }
+                val scrollable = allNodes.firstOrNull { it.isVisibleToUser && it.isScrollable }
+                val scrollAction = if (dir == "DOWN" || dir == "NEXT_REEL") {
+                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                } else {
+                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                }
+                runCatching { scrollable?.performAction(scrollAction) }
+            }
+        }
+
         mainHandler.postDelayed({
             if (!isGuardBlocking()) {
-                val ok = dispatchSwipe(sx, sy, ex, ey, if (dir.contains("REEL")) 260L else 360L)
-                if (!ok && (dir == "DOWN" || dir == "UP")) {
-                    val allNodes = mutableListOf<AccessibilityNodeInfo>()
-                    getActiveRoots().forEach { collectNodes(it, allNodes) }
-                    val scrollable = allNodes.firstOrNull { it.isVisibleToUser && it.isScrollable }
-                    val scrollAction = if (dir == "DOWN") {
-                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                    } else {
-                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                    }
-                    runCatching { scrollable?.performAction(scrollAction) }
+                val ok = dispatchSwipe(
+                    sx = sx,
+                    sy = sy,
+                    ex = ex,
+                    ey = ey,
+                    durationMs = if (dir.contains("REEL")) 260L else 360L,
+                    onCancelled = performScrollFallback,
+                )
+                if (!ok) {
+                    performScrollFallback()
                 }
             }
         }, 110L)
@@ -485,13 +590,19 @@ class MacDiveAccessibilityService : AccessibilityService() {
 
     fun runCursorDemo(): String {
         val (w, h) = getScreenDimensions()
-        CursorAgentBus.emit(CursorAgentEvent.MoveOnly(w * 0.25f, h * 0.32f, "Cursor active"))
+        CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
+        val target1 = Rect((w * 0.14f).toInt(), (h * 0.28f).toInt(), (w * 0.48f).toInt(), (h * 0.36f).toInt())
+        val target2 = Rect((w * 0.52f).toInt(), (h * 0.42f).toInt(), (w * 0.88f).toInt(), (h * 0.50f).toInt())
+        CursorAgentBus.emit(CursorAgentEvent.MoveOnly(target1.exactCenterX(), target1.exactCenterY(), "Scanning UI…", target1))
         mainHandler.postDelayed({
-            CursorAgentBus.emit(CursorAgentEvent.MoveOnly(w * 0.75f, h * 0.44f, "Targeting ready"))
-        }, 420L)
+            CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(target2.exactCenterX(), target2.exactCenterY(), "Target locked", target2))
+        }, 560L)
         mainHandler.postDelayed({
-            CursorAgentBus.emit(CursorAgentEvent.MoveAndTap(w * 0.50f, h * 0.52f, "Cursor test OK"))
-        }, 880L)
+            CursorAgentBus.emit(CursorAgentEvent.SwipeGesture(w * 0.5f, h * 0.68f, w * 0.5f, h * 0.36f, "Scroll ready", 420L))
+        }, 1350L)
+        mainHandler.postDelayed({
+            CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
+        }, 2150L)
         return "Live cursor ready. Say click, type, or scroll on any app."
     }
 
@@ -525,19 +636,39 @@ class MacDiveAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun dispatchTapAt(x: Float, y: Float): Boolean {
+    private fun dispatchTapAt(
+        x: Float,
+        y: Float,
+        onCancelled: (() -> Unit)? = null,
+    ): Boolean {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 65L))
             .build()
+        val callback = if (onCancelled != null) {
+            object : GestureResultCallback() {
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    onCancelled()
+                }
+            }
+        } else {
+            null
+        }
         return try {
-            dispatchGesture(gesture, null, null)
+            dispatchGesture(gesture, callback, mainHandler)
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun dispatchSwipe(sx: Float, sy: Float, ex: Float, ey: Float, durationMs: Long): Boolean {
+    private fun dispatchSwipe(
+        sx: Float,
+        sy: Float,
+        ex: Float,
+        ey: Float,
+        durationMs: Long,
+        onCancelled: (() -> Unit)? = null,
+    ): Boolean {
         val path = Path().apply {
             moveTo(sx, sy)
             lineTo(ex, ey)
@@ -545,8 +676,17 @@ class MacDiveAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
             .build()
+        val callback = if (onCancelled != null) {
+            object : GestureResultCallback() {
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    onCancelled()
+                }
+            }
+        } else {
+            null
+        }
         return try {
-            dispatchGesture(gesture, null, null)
+            dispatchGesture(gesture, callback, mainHandler)
         } catch (_: Exception) {
             false
         }

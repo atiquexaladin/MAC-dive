@@ -1,5 +1,6 @@
 package com.example.core
 
+import com.example.data.LocalModelManager
 import com.example.data.local.VoiceLanguage
 import dev.ffmpegkit.llama.Llama
 import dev.ffmpegkit.llama.LlamaConfig
@@ -30,7 +31,7 @@ data class LocalLlmReply(
 
 /**
  * Real, 100% offline, UNLIMITED on-device LLM engine powered by prebuilt llama.cpp.
- * Zero daily quotas, zero API keys, zero internet required after downloading a .gguf model.
+ * Zero daily quotas, zero API keys, zero internet required after downloading a standalone chat .gguf model.
  */
 object LocalLlmEngine {
 
@@ -52,17 +53,23 @@ object LocalLlmEngine {
         path: String,
         displayName: String,
         threads: Int = 4,
-        contextSize: Int = 2048,
+        contextSize: Int = 1024,
     ): Result<String> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = File(path)
             if (!file.exists() || file.length() < 1024L) {
-                val msg = "Model file disk pe nahi mili."
+                val msg = "Model file phone storage mein nahi mili."
                 _status.value = LocalLlmStatus.Error(msg)
                 return@withContext Result.failure(IllegalStateException(msg))
             }
 
-            // Already loaded
+            // Detect LoRA / adapter / mmproj / tiny invalid GGUF BEFORE crashing inside native llama.cpp
+            val issue = LocalModelManager.getStandaloneModelIssue(file.name, file.length())
+            if (issue != null) {
+                _status.value = LocalLlmStatus.Error(issue)
+                return@withContext Result.failure(IllegalStateException(issue))
+            }
+
             if (loadedHandle != null && loadedPath == path) {
                 return@withContext Result.success("Already loaded: $displayName")
             }
@@ -74,7 +81,7 @@ object LocalLlmEngine {
                 val handle = Llama.loadModel(
                     modelPath = file.absolutePath,
                     config = LlamaConfig(
-                        contextSize = contextSize.coerceIn(512, 4096),
+                        contextSize = contextSize.coerceIn(512, 2048),
                         threads = threads.coerceIn(2, 6),
                     ),
                 )
@@ -82,18 +89,21 @@ object LocalLlmEngine {
                 loadedPath = path
                 loadedName = displayName
                 _status.value = LocalLlmStatus.Ready(displayName, path)
-                Result.success("Local AI loaded: $displayName (Unlimited Offline)")
+                Result.success("Local AI ready: $displayName (Offline Hinglish!)")
             } catch (t: Throwable) {
                 loadedHandle = null
                 loadedPath = ""
                 loadedName = ""
-                val errMsg = when (t) {
-                    is UnsatisfiedLinkError ->
-                        "Is CPU/emulator architecture pe native llama.cpp unsupported hai (arm64-v8a Android phone pe chalega)."
-                    is OutOfMemoryError ->
-                        "Phone RAM kam pad gayi — chhota model (0.5B / Q4_K_M) try karein."
+                val raw = t.localizedMessage.orEmpty()
+                val errMsg = when {
+                    t is UnsatisfiedLinkError ->
+                        "Ye CPU/emulator architecture llama.cpp support nahi karta (arm64-v8a Android phone pe chalega)."
+                    t is OutOfMemoryError || raw.contains("memory", ignoreCase = true) || raw.contains("alloc", ignoreCase = true) ->
+                        "Phone ki free RAM kam pad gayi — Qwen2.5 0.5B Q4_K_M (491 MB) download karke load karein."
+                    raw.contains("lora", ignoreCase = true) || raw.contains("adapter", ignoreCase = true) ->
+                        "Ye LoRA adapter file hai, standalone chat model nahi. Neeche se Qwen2.5 0.5B ya 1.5B download karein."
                     else ->
-                        t.localizedMessage ?: "Model load nahi ho paya."
+                        "Model load nahi hua — check karein ki ye standalone Q4_K_M .gguf chat model hai (LoRA/35B nahi). Neeche Recommended Hinglish model try karein."
                 }
                 _status.value = LocalLlmStatus.Error(errMsg)
                 Result.failure(IllegalStateException(errMsg, t))
@@ -130,9 +140,10 @@ object LocalLlmEngine {
             _status.value = LocalLlmStatus.Generating(modelName)
 
             val langRule = when (language) {
-                VoiceLanguage.HINDI -> "Reply in natural, simple Hindi (Devanagari script)."
-                VoiceLanguage.AUTO_HINGLISH -> "Reply naturally in everyday Hinglish (mix of Hindi and English in Roman letters)."
-                else -> "Reply naturally and concisely in Indian English."
+                VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
+                    "Reply naturally and concisely in Indian English."
+                else ->
+                    "ALWAYS reply in natural everyday Hinglish using ONLY Roman/English letters (example: 'Haan bhai, YouTube khol raha hoon'). NEVER write Devanagari Hindi script."
             }
 
             val screenBlock = if (!screenContext.isNullOrBlank()) {
@@ -146,8 +157,8 @@ object LocalLlmEngine {
                 $langRule
                 Understand Hindi, Hinglish, and English fluently.
                 If the user asks to perform a phone action (open app, tap/click button, type text, scroll down/up, next reel, go back, go home, screenshot, or read screen), respond ONLY with compact JSON:
-                {"action":"OPEN_APP|CLICK|TYPE|SCROLL_DOWN|SCROLL_UP|NEXT_REEL|BACK|HOME|SCREENSHOT|READ_SCREEN|NONE","target":"...","text":"...","reply":"short natural spoken reply"}
-                If it is a normal question or conversation, reply directly in 1-2 short natural sentences (no markdown).
+                {"action":"OPEN_APP|CLICK|TYPE|SCROLL_DOWN|SCROLL_UP|NEXT_REEL|BACK|HOME|SCREENSHOT|READ_SCREEN|NONE","target":"...","text":"...","reply":"short natural Hinglish reply in Roman letters"}
+                If it is a normal question or conversation, reply directly in 1-2 short natural sentences (no markdown, no Devanagari).
                 Never perform banking, UPI, OTP, or PIN actions.
             """.trimIndent() + screenBlock
 
@@ -156,16 +167,19 @@ object LocalLlmEngine {
                     model = handle,
                     prompt = userText.trim(),
                     systemPrompt = systemPrompt,
-                    maxTokens = 180,
+                    maxTokens = 160,
                 )
                 val raw = result.text.trim()
                 val speed = result.tokensPerSecond.toFloat()
                 _status.value = LocalLlmStatus.Ready(modelName, loadedPath)
 
                 val parsed = parseStructuredOutput(raw)
+                val cleanReply = HinglishTransliterator.toHinglish(
+                    parsed.first.ifBlank { "Samajh gaya bhai — boliye aur kya madad karun?" }
+                )
                 Result.success(
                     LocalLlmReply(
-                        text = parsed.first.ifBlank { "Samajh gaya — boliye aur kya madad karun?" },
+                        text = cleanReply,
                         tokensPerSecond = speed,
                         action = parsed.second,
                     )
@@ -189,9 +203,10 @@ object LocalLlmEngine {
             _status.value = LocalLlmStatus.Generating(modelName)
 
             val langRule = when (language) {
-                VoiceLanguage.HINDI -> "Write 'reply' in simple Devanagari Hindi."
-                VoiceLanguage.AUTO_HINGLISH -> "Write 'reply' in everyday Hinglish (Roman script)."
-                else -> "Write 'reply' in concise English."
+                VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
+                    "Write 'reply' in concise English."
+                else ->
+                    "ALWAYS write 'reply' in natural everyday Hinglish using ONLY Roman/English letters. NEVER use Devanagari script."
             }
             val screenBlock = if (!screenContext.isNullOrBlank()) {
                 "\nVisible screen elements:\n${screenContext.take(750)}\n"
@@ -201,7 +216,7 @@ object LocalLlmEngine {
             val systemPrompt = """
                 You are MACdive, an autonomous Android phone operator agent.
                 Respond ONLY with one compact JSON object (no markdown):
-                {"action":"OPEN_APP|CLICK_ID|CLICK|TYPE|SEARCH_YT|SEARCH_WEB|MAPS|SCROLL_DOWN|SCROLL_UP|NEXT_REEL|BACK|HOME|SCREENSHOT|TORCH_ON|TORCH_OFF|VOLUME_UP|VOLUME_DOWN|MEDIA|BRIGHTNESS|DONE|NONE","nodeId":null,"target":"","text":"","reply":"short spoken reply","done":false}
+                {"action":"OPEN_APP|CLICK_ID|CLICK|TYPE|SEARCH_YT|SEARCH_WEB|MAPS|SCROLL_DOWN|SCROLL_UP|NEXT_REEL|BACK|HOME|SCREENSHOT|TORCH_ON|TORCH_OFF|VOLUME_UP|VOLUME_DOWN|MEDIA|BRIGHTNESS|DONE|NONE","nodeId":null,"target":"","text":"","reply":"short Hinglish reply in Roman letters","done":false}
                 $langRule
                 Never perform banking, UPI, OTP, or PIN actions.
             """.trimIndent() + screenBlock
@@ -211,10 +226,11 @@ object LocalLlmEngine {
                     model = handle,
                     prompt = goal.trim(),
                     systemPrompt = systemPrompt,
-                    maxTokens = 180,
+                    maxTokens = 160,
                 )
                 _status.value = LocalLlmStatus.Ready(modelName, loadedPath)
-                Result.success(RemoteLlmClient.parseAgentDecision(result.text))
+                val dec = RemoteLlmClient.parseAgentDecision(result.text)
+                Result.success(dec.copy(reply = HinglishTransliterator.toHinglish(dec.reply)))
             } catch (t: Throwable) {
                 _status.value = LocalLlmStatus.Ready(modelName, loadedPath)
                 Result.failure(t)
@@ -232,7 +248,7 @@ object LocalLlmEngine {
         if (jsonStart >= 0 && jsonEnd > jsonStart) {
             runCatching {
                 val obj = JSONObject(cleaned.substring(jsonStart, jsonEnd + 1))
-                val action = obj.optString("action").uppercase()
+                val action = obj.optString("action", "NONE").uppercase()
                 val target = obj.optString("target").trim()
                 val text = obj.optString("text").trim()
                 val reply = obj.optString("reply").trim()

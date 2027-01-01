@@ -449,7 +449,7 @@ fun HomeScreen(
                                         color = TextSecondary,
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(10.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Button(
                                     onClick = onToggleOrb,
                                     shape = RoundedCornerShape(14.dp),

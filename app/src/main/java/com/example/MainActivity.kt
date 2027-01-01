@@ -1,10 +1,12 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -162,6 +164,33 @@ private fun MacDiveApp(viewModel: MainViewModel) {
     ) { uri ->
         if (uri != null) {
             viewModel.importLocalModel(uri)
+        }
+    }
+
+    val systemSpeechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val spoken = if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        } else {
+            null
+        }
+        viewModel.onSystemSpeechResult(spoken)
+    }
+
+    LaunchedEffect(voiceState.needsSystemDialogFallback) {
+        if (voiceState.needsSystemDialogFallback) {
+            viewModel.consumeSystemSpeechFallback()
+            val localeTag = settings.voiceLanguage.localeTag
+            val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "MACdive sun raha hai — boliye…")
+            }
+            runCatching { systemSpeechLauncher.launch(speechIntent) }
+                .onFailure { viewModel.onSystemSpeechResult(null) }
         }
     }
 
@@ -442,6 +471,7 @@ private fun ScreenRouter(
             onOpenRepoFiles = viewModel::openRepoFiles,
             onDismissRepoFiles = viewModel::dismissRepoFiles,
             onDownloadRepoFile = viewModel::downloadRepoFile,
+            onDownloadRecommended = viewModel::downloadRecommendedModel,
             onCancelDownload = viewModel::cancelDownload,
             onSelectLocalModel = viewModel::selectActiveLocalModel,
             onLoadLocalModel = viewModel::loadLocalModel,

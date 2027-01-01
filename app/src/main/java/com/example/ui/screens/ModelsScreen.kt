@@ -65,7 +65,9 @@ import com.example.core.LocalLlmStatus
 import com.example.data.DownloadProgress
 import com.example.data.HfModelItem
 import com.example.data.HfRepoFile
+import com.example.data.HuggingFaceRepository
 import com.example.data.InstalledLocalModel
+import com.example.data.RecommendedGgufModel
 import com.example.data.local.MacDiveSettings
 import com.example.data.local.ParserEngine
 import com.example.ui.components.MacDiveSurfaceCard
@@ -117,6 +119,7 @@ fun ModelsScreen(
     onOpenRepoFiles: (HfModelItem) -> Unit,
     onDismissRepoFiles: () -> Unit,
     onDownloadRepoFile: (String, HfRepoFile) -> Unit,
+    onDownloadRecommended: (RecommendedGgufModel) -> Unit,
     onCancelDownload: () -> Unit,
     onSelectLocalModel: (String) -> Unit,
     onLoadLocalModel: (InstalledLocalModel) -> Unit,
@@ -417,13 +420,22 @@ fun ModelsScreen(
                             installedModels.forEach { model ->
                                 val isLoaded = llmStatus is LocalLlmStatus.Ready && llmStatus.modelPath == model.path
                                 val isLoadingThis = llmStatus is LocalLlmStatus.Loading && llmStatus.modelName == model.shortName
+                                val issue = model.compatibilityIssue
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp),
-                                    color = if (isLoaded) EmeraldGuard.copy(alpha = 0.14f) else SurfaceElevated,
+                                    color = when {
+                                        isLoaded -> EmeraldGuard.copy(alpha = 0.14f)
+                                        issue != null -> RoseAlert.copy(alpha = 0.10f)
+                                        else -> SurfaceElevated
+                                    },
                                     border = BorderStroke(
                                         1.dp,
-                                        if (isLoaded) EmeraldGuard.copy(alpha = 0.55f) else BorderSubtle,
+                                        when {
+                                            isLoaded -> EmeraldGuard.copy(alpha = 0.55f)
+                                            issue != null -> RoseAlert.copy(alpha = 0.55f)
+                                            else -> BorderSubtle
+                                        },
                                     ),
                                 ) {
                                     Column(
@@ -450,7 +462,9 @@ fun ModelsScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
                                                     Text(model.formattedSize, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                                                    if (model.isGgufVerified) {
+                                                    if (issue != null) {
+                                                        Text("• Not standalone", style = MaterialTheme.typography.labelSmall, color = RoseAlert)
+                                                    } else if (model.isGgufVerified) {
                                                         Text("• GGUF OK", style = MaterialTheme.typography.labelSmall, color = EmeraldLight)
                                                     }
                                                 }
@@ -464,15 +478,32 @@ fun ModelsScreen(
                                                 )
                                             }
                                         }
+                                        if (issue != null) {
+                                            Text(
+                                                text = issue,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = RoseAlert,
+                                            )
+                                        }
                                         Button(
                                             onClick = {
-                                                if (isLoaded) onUnloadLocalModel() else onLoadLocalModel(model)
+                                                if (issue != null) onDeleteLocalModel(model)
+                                                else if (isLoaded) onUnloadLocalModel()
+                                                else onLoadLocalModel(model)
                                             },
                                             enabled = !isLoadingThis,
                                             shape = RoundedCornerShape(10.dp),
                                             colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (isLoaded) EmeraldGuard else CyanContainer,
-                                                contentColor = if (isLoaded) ObsidianBg else CyanBright,
+                                                containerColor = when {
+                                                    issue != null -> RoseAlert.copy(alpha = 0.2f)
+                                                    isLoaded -> EmeraldGuard
+                                                    else -> CyanContainer
+                                                },
+                                                contentColor = when {
+                                                    issue != null -> RoseAlert
+                                                    isLoaded -> ObsidianBg
+                                                    else -> CyanBright
+                                                },
                                             ),
                                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                         ) {
@@ -482,7 +513,11 @@ fun ModelsScreen(
                                                 Text("Loading…")
                                             } else {
                                                 Text(
-                                                    text = if (isLoaded) "Active • Tap to Unload" else "Load AI (Unlimited Offline)",
+                                                    text = when {
+                                                        issue != null -> "Delete Incompatible File"
+                                                        isLoaded -> "Active • Tap to Unload"
+                                                        else -> "Load AI (Unlimited Offline)"
+                                                    },
                                                     fontWeight = FontWeight.Bold,
                                                 )
                                             }
@@ -496,6 +531,98 @@ fun ModelsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
+                        }
+                    }
+                }
+            }
+
+            item(key = "recommended_hinglish_models") {
+                MacDiveSurfaceCard(borderColor = CyanPrimary.copy(alpha = 0.55f)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Recommended Hinglish Models",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                            )
+                            StatusPillBadge("1-TAP GGUF", CyanBright)
+                        }
+                        Text(
+                            "Sirf standalone Q4_K_M chat models (no LoRA / no 35B!). Phone pe download karke offline Hinglish chat aur smart commands chalao.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                        )
+                        HuggingFaceRepository.recommendedMobileModels.forEach { rec ->
+                            val alreadyInstalled = installedModels.firstOrNull {
+                                it.fileName.equals(rec.fileName, ignoreCase = true)
+                            }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = SurfaceElevated,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (alreadyInstalled != null) EmeraldGuard.copy(alpha = 0.55f) else BorderSubtle,
+                                ),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = rec.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = TextPrimary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        StatusPillBadge(rec.badge, if (alreadyInstalled != null) EmeraldLight else CyanBright)
+                                    }
+                                    Text(
+                                        text = "${rec.formattedSize} • ${rec.subtitle}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (alreadyInstalled != null) onLoadLocalModel(alreadyInstalled)
+                                            else onDownloadRecommended(rec)
+                                        },
+                                        enabled = downloadProgress == null || alreadyInstalled != null,
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (alreadyInstalled != null) EmeraldGuard else CyanPrimary,
+                                            contentColor = ObsidianBg,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("download_rec_${rec.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (alreadyInstalled != null) Icons.Rounded.CheckCircle else Icons.Rounded.CloudDownload,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.size(6.dp))
+                                        Text(
+                                            text = if (alreadyInstalled != null) "Installed • Tap to Load" else "Download ${rec.formattedSize}",
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -69,6 +69,7 @@ object AutonomousAgent {
             )
             CursorAgentBus.emit(CursorAgentEvent.HudStatus("Agent stopped"))
         }
+        CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
     }
 
     fun clearPlan() {
@@ -90,7 +91,7 @@ object AutonomousAgent {
         onStepProgress: (AgentStepItem) -> Unit = {},
     ): AgentOutcome {
         cancelRequested = false
-        val trimmed = goal.trim()
+        val trimmed = HinglishTransliterator.toHinglish(goal.trim())
         val brain = activeBrainLabel(settings)
 
         // 1. Global safety check BEFORE planning anything
@@ -109,14 +110,24 @@ object AutonomousAgent {
         // 2. Check for multi-step deterministic chained commands first ("YouTube kholo aur Arijit search karo")
         val chainedSteps = HinglishAssistantBrain.splitChainedSteps(trimmed, settings.activeEngine)
         if (chainedSteps.size >= 2) {
-            return runChainedPlan(chainedSteps, trimmed, settings, deviceController, brain, onStepProgress)
+            CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
+            return try {
+                runChainedPlan(chainedSteps, trimmed, settings, deviceController, brain, onStepProgress)
+            } finally {
+                CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
+            }
         }
 
         // 3. Single direct deterministic command? Execute instantaneously (0 ms latency).
         val directParsed = CommandParser.parse(trimmed, settings.activeEngine, settings.bankingGuardEnabled)
         if (directParsed !is ParsedCommand.Unknown) {
-            val single = executeParsedCommand(directParsed, settings, deviceController)
-            return single
+            CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
+            return try {
+                executeParsedCommand(directParsed, settings, deviceController)
+            } finally {
+                delay(450L)
+                CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
+            }
         }
 
         // 4. Instant conversational / math / unit conversion check
@@ -133,21 +144,26 @@ object AutonomousAgent {
         val hasRemote = RemoteLlmClient.isConfigured(settings)
         val hasLocal = LocalLlmEngine.isReady
         if (hasRemote || hasLocal) {
-            return runLlmAgentLoop(
-                goal = trimmed,
-                settings = settings,
-                deviceController = deviceController,
-                useRemote = hasRemote,
-                brainLabel = brain,
-                onStepProgress = onStepProgress,
-            )
+            CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
+            return try {
+                runLlmAgentLoop(
+                    goal = trimmed,
+                    settings = settings,
+                    deviceController = deviceController,
+                    useRemote = hasRemote,
+                    brainLabel = brain,
+                    onStepProgress = onStepProgress,
+                )
+            } finally {
+                CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
+            }
         }
 
-        // 6. Helpful fallback when no LLM is connected/loaded
+        // 6. Helpful fallback when no LLM is connected/loaded (always Hinglish Roman script!)
         val fallback = if (HindiSpeechFormatter.isHindiVoice(settings.voiceLanguage)) {
-            "समझ नहीं आया — \"YouTube pe songs search karo\", \"next song\", या Settings/Models mein AI provider connect karein."
+            "Samajh nahi aaya bhai — \"YouTube kholo\", \"songs search karo\", ya Models tab se Qwen2.5 0.5B download karke Load karo."
         } else {
-            "Didn't catch that — try \"search biryani on YouTube\", \"next song\", or configure an AI provider in Settings/Models."
+            "Didn't catch that — try \"open YouTube\", \"search biryani on YouTube\", or load Qwen2.5 0.5B in Models."
         }
         return AgentOutcome(reply = fallback, actionLabel = "TIP")
     }
@@ -333,7 +349,7 @@ object AutonomousAgent {
         }
     }
 
-    private fun executeDecision(
+    private suspend fun executeDecision(
         decision: AgentDecision,
         settings: MacDiveSettings,
         deviceController: DeviceController,
@@ -346,7 +362,7 @@ object AutonomousAgent {
         val msg = when (decision.action.uppercase(Locale.ROOT)) {
             "OPEN_APP" -> {
                 HinglishAssistantBrain.lastOpenedApp = decision.target
-                deviceController.launchAppByName(decision.target)
+                deviceController.openAppWithLiveCursor(decision.target)
             }
             "CLICK_ID" -> {
                 val id = decision.nodeId
@@ -387,7 +403,7 @@ object AutonomousAgent {
         return AgentOutcome(reply = msg, actionLabel = "AGENT")
     }
 
-    private fun executeParsedCommand(
+    private suspend fun executeParsedCommand(
         parsed: ParsedCommand,
         s: MacDiveSettings,
         deviceController: DeviceController,
@@ -425,7 +441,7 @@ object AutonomousAgent {
             is ParsedCommand.OpenApp -> {
                 label = "APP"
                 HinglishAssistantBrain.lastOpenedApp = parsed.appName
-                deviceController.launchAppByName(parsed.appName)
+                deviceController.openAppWithLiveCursor(parsed.appName)
             }
             is ParsedCommand.ClickScreen -> { label = "TAP"; deviceController.clickScreenText(parsed.target) }
             is ParsedCommand.TypeOnScreen -> { label = "TYPE"; deviceController.typeOnScreen(parsed.text, parsed.submit) }
@@ -442,7 +458,7 @@ object AutonomousAgent {
             is ParsedCommand.ScheduleTask -> { label = "TASK"; "Open Tasks tab to manage scheduled tasks." }
             is ParsedCommand.Unknown -> parsed.raw
         }
-        return AgentOutcome(reply = reply, blocked = blocked, actionLabel = label)
+        return AgentOutcome(reply = HinglishTransliterator.toHinglish(reply), blocked = blocked, actionLabel = label)
     }
 
     private fun formatDecisionTitle(d: AgentDecision): String = when (d.action.uppercase(Locale.ROOT)) {

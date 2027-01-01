@@ -145,18 +145,18 @@ object HindiSpeechFormatter {
     }
 
     fun shortUnknownReply(language: VoiceLanguage): String = when (language) {
-        VoiceLanguage.HINDI, VoiceLanguage.AUTO_HINGLISH -> "समझ नहीं आया, दोबारा बोलें।"
+        VoiceLanguage.HINDI, VoiceLanguage.AUTO_HINGLISH -> "Samajh nahi aaya bhai, dobara bolo."
         else -> "Didn't catch that — please repeat."
     }
 
     fun listeningStoppedReply(language: VoiceLanguage): String = when (language) {
-        VoiceLanguage.HINDI, VoiceLanguage.AUTO_HINGLISH -> "ठीक है, माइक बंद कर दिया।"
+        VoiceLanguage.HINDI, VoiceLanguage.AUTO_HINGLISH -> "Theek hai, mic band kar diya."
         else -> "Okay, mic stopped."
     }
 
     fun testSampleText(language: VoiceLanguage): String = when (language) {
         VoiceLanguage.HINDI, VoiceLanguage.AUTO_HINGLISH ->
-            "नमस्ते! मैं मैकडाइव हूँ। आपकी आवाज़ से ऐप खोलने, सर्च करने और स्क्रीन कंट्रोल करने के लिए तैयार हूँ।"
+            "Namaste! Main MACdive hoon. Aapki aawaz se app kholne, search karne aur live cursor se screen control karne ke liye taiyaar hoon."
         else -> "MACdive is ready for hands-free voice control."
     }
 }

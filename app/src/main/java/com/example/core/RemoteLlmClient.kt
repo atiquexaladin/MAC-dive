@@ -91,9 +91,10 @@ object RemoteLlmClient {
         }
 
         val langRule = when (language) {
-            VoiceLanguage.HINDI -> "Write 'reply' in simple Devanagari Hindi."
-            VoiceLanguage.AUTO_HINGLISH -> "Write 'reply' in short everyday Hinglish (Roman script)."
-            else -> "Write 'reply' in short clear English."
+            VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
+                "Write 'reply' in short clear English."
+            else ->
+                "ALWAYS write 'reply' in natural everyday Hinglish using ONLY Roman/English letters (e.g. 'Haan bhai, YouTube khol raha hoon'). NEVER write Devanagari Hindi script."
         }
 
         val systemPrompt = """
@@ -129,7 +130,10 @@ object RemoteLlmClient {
             maxTokens = 220,
             temperature = 0.1,
         )
-        rawResult.map { raw -> parseAgentDecision(raw) }
+        rawResult.map { raw ->
+            val dec = parseAgentDecision(raw)
+            dec.copy(reply = HinglishTransliterator.toHinglish(dec.reply))
+        }
     }
 
     suspend fun chatReply(
@@ -142,9 +146,10 @@ object RemoteLlmClient {
         val model = effectiveModel(settings)
         val apiKey = SecureKeyStore.decrypt(settings.encryptedApiKey)
         val langRule = when (language) {
-            VoiceLanguage.HINDI -> "Reply naturally in concise Hindi (Devanagari)."
-            VoiceLanguage.AUTO_HINGLISH -> "Reply naturally in concise Hinglish (Roman script)."
-            else -> "Reply naturally and concisely in English."
+            VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
+                "Reply naturally and concisely in English."
+            else ->
+                "ALWAYS reply in natural everyday Hinglish using ONLY Roman/English letters. NEVER use Devanagari script."
         }
         val sys = "You are MACdive, a privacy-first Android assistant. $langRule Keep answers to 1-2 short spoken sentences with no markdown." +
             if (screenPrompt.isNotBlank()) "\nVisible screen context:\n${screenPrompt.take(700)}" else ""
@@ -156,7 +161,7 @@ object RemoteLlmClient {
             userPrompt = userText,
             maxTokens = 180,
             temperature = 0.4,
-        )
+        ).map { HinglishTransliterator.toHinglish(it) }
     }
 
     fun parseAgentDecision(raw: String): AgentDecision {

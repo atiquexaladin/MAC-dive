@@ -15,6 +15,7 @@ import com.example.core.DeviceHardwareSnapshot
 import com.example.core.GuardRuntimeState
 import com.example.core.HindiSpeechFormatter
 import com.example.core.HinglishAssistantBrain
+import com.example.core.HinglishTransliterator
 import com.example.core.LocalLlmEngine
 import com.example.core.LocalLlmStatus
 import com.example.core.ParsedCommand
@@ -29,6 +30,7 @@ import com.example.data.HuggingFaceRepository
 import com.example.data.InstalledLocalModel
 import com.example.data.LocalModelManager
 import com.example.data.MacDiveRepository
+import com.example.data.RecommendedGgufModel
 import com.example.data.local.CommandLogEntity
 import com.example.data.local.LlmProviderPreset
 import com.example.data.local.MacDiveDatabase
@@ -229,11 +231,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiBanner.value = "Mic paused while protected app is active."
             return
         }
+        // Stop overlay mic capture first so both never compete for AudioRecord
+        FloatingOrbService.stopCapture(appContext)
         voiceManager.startListening(currentSettings.voiceLanguage, keepContinuous = currentSettings.continuousListeningEnabled)
     }
 
     fun stopVoiceListening() {
         voiceManager.stopListening()
+    }
+
+    fun consumeSystemSpeechFallback() {
+        voiceManager.consumeSystemDialogFallback()
+    }
+
+    fun onSystemSpeechResult(text: String?) {
+        voiceManager.onSystemDialogResult(text)
     }
 
     fun submitTypedCommand() {
@@ -244,7 +256,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun executeCommand(rawText: String) {
-        val trimmed = rawText.trim()
+        val trimmed = HinglishTransliterator.toHinglish(rawText.trim())
         if (trimmed.isEmpty()) return
         val currentSettings = settings.value
         val displayUserText = if (currentSettings.redactSensitiveEnabled) {
@@ -272,7 +284,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     settings = currentSettings,
                     deviceController = deviceController,
                 )
-                val safeReply = if (currentSettings.redactSensitiveEnabled) PrivacyRedactor.redact(outcome.reply) else outcome.reply
+                val safeReply = HinglishTransliterator.toHinglish(
+                    if (currentSettings.redactSensitiveEnabled) PrivacyRedactor.redact(outcome.reply) else outcome.reply
+                )
                 repository.addLog(safeReply, isUser = false, isBlocked = outcome.blocked, actionLabel = outcome.actionLabel)
                 voiceManager.speak(safeReply, currentSettings.voiceLanguage, currentSettings.speechRate, currentSettings.ttsEnabled)
             } else {
@@ -476,15 +490,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     label = "TIP"
                     if (HindiSpeechFormatter.isHindiVoice(s.voiceLanguage)) {
-                        "समझ नहीं आया — दोबारा बोलें, जैसे \"YouTube pe songs search karo\" या \"virat kohli dhundho\"."
+                        "Samajh nahi aaya bhai — bolo \"YouTube kholo\", \"songs search karo\", ya \"scroll down\"."
                     } else {
-                        "Didn't catch that — try \"search biryani on YouTube\" or \"scroll down\"."
+                        "Didn't catch that — try \"open YouTube\", \"search biryani on YouTube\", or \"scroll down\"."
                     }
                 }
             }
         }
 
-        val safeReply = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(reply) else reply
+        val safeReply = HinglishTransliterator.toHinglish(
+            if (s.redactSensitiveEnabled) PrivacyRedactor.redact(reply) else reply
+        )
         repository.addLog(safeReply, isUser = false, isBlocked = blocked, actionLabel = label)
         voiceManager.speak(safeReply, s.voiceLanguage, s.speechRate, s.ttsEnabled)
     }
@@ -865,6 +881,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _modelStatusMessage.value = "Download cancel ho raha hai…"
     }
 
+    fun downloadRecommendedModel(model: RecommendedGgufModel) {
+        downloadRepoFile(
+            repoId = model.repoId,
+            file = HfRepoFile(fileName = model.fileName, sizeBytes = model.sizeBytes),
+        )
+    }
+
     fun selectActiveLocalModel(path: String) {
         viewModelScope.launch {
             settingsRepository.setActiveLocalModelPath(path)
@@ -877,6 +900,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadLocalModel(model: InstalledLocalModel) {
         viewModelScope.launch {
+            val issue = model.compatibilityIssue
+                ?: LocalModelManager.getStandaloneModelIssue(model.fileName, model.sizeBytes)
+            if (issue != null) {
+                _modelStatusMessage.value = issue
+                return@launch
+            }
             settingsRepository.setActiveLocalModelPath(model.path)
             _modelStatusMessage.value = "Loading ${model.shortName} into RAM…"
             val res = LocalLlmEngine.loadModel(model.path, model.shortName)

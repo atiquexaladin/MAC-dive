@@ -20,9 +20,11 @@ data class InstalledLocalModel(
     val sizeBytes: Long,
     val isGgufVerified: Boolean,
     val lastModifiedMs: Long,
+    val compatibilityIssue: String? = null,
 ) {
     val formattedSize: String get() = LocalModelManager.formatBytes(sizeBytes)
     val shortName: String get() = fileName.removeSuffix(".gguf").removeSuffix(".GGUF")
+    val isStandaloneLoadable: Boolean get() = compatibilityIssue == null
 }
 
 data class DownloadProgress(
@@ -74,6 +76,7 @@ class LocalModelManager(private val context: Context) {
                 sizeBytes = f.length(),
                 isGgufVerified = hasGgufHeader(f),
                 lastModifiedMs = f.lastModified(),
+                compatibilityIssue = getStandaloneModelIssue(f.name, f.length()),
             )
         }
     }
@@ -156,6 +159,7 @@ class LocalModelManager(private val context: Context) {
                     sizeBytes = targetFile.length(),
                     isGgufVerified = isGguf,
                     lastModifiedMs = targetFile.lastModified(),
+                    compatibilityIssue = getStandaloneModelIssue(targetFile.name, targetFile.length()),
                 )
             )
         } catch (e: Exception) {
@@ -329,6 +333,30 @@ class LocalModelManager(private val context: Context) {
     companion object {
         private const val MIN_FREE_BUFFER_BYTES = 128L * 1024L * 1024L
         private val allowedExtensions = listOf(".gguf", ".task", ".tflite", ".litertlm", ".bin")
+
+        /**
+         * Detects GGUF files that are NOT standalone chat models (LoRA adapters, mmproj vision towers,
+         * imatrix calibration files, or ultra-huge 32B/35B/70B weights that cannot fit in mobile RAM).
+         */
+        fun getStandaloneModelIssue(fileName: String, sizeBytes: Long): String? {
+            val lower = fileName.lowercase(Locale.ROOT)
+            if (lower.contains("lora") || lower.contains("adapter") || lower.contains("peft")) {
+                return "Ye LoRA adapter file hai (standalone chat model nahi). Delete karke neeche se Qwen2.5 0.5B ya 1.5B download karein!"
+            }
+            if (lower.contains("mmproj") || lower.contains("projector") || lower.contains("clip")) {
+                return "Ye vision projector (mmproj) file hai, main chat model nahi. Standalone .gguf chat model download karein."
+            }
+            if (lower.contains("imatrix")) {
+                return "Ye calibration (imatrix) file hai, chat model nahi."
+            }
+            if (Regex("""(?<![0-9])(27b|30b|32b|34b|35b|70b|72b)(?![0-9])""").containsMatchIn(lower)) {
+                return "Ye bahut bada desktop/server model hai (phone RAM mein fit nahi hoga). Qwen2.5 0.5B / 1.5B ya Llama 3.2 1B use karein."
+            }
+            if (sizeBytes in 1L..(15L * 1024L * 1024L)) {
+                return "File bahut chhoti hai (${formatBytes(sizeBytes)}) — valid standalone chat GGUF nahi lag rahi."
+            }
+            return null
+        }
 
         fun formatBytes(bytes: Long): String {
             if (bytes <= 0L) return "0 MB"

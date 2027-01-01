@@ -23,6 +23,7 @@ import android.provider.AlarmClock
 import android.provider.Settings
 import android.speech.SpeechRecognizer
 import com.example.service.MacDiveAccessibilityService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -317,9 +318,61 @@ class DeviceController(private val context: Context) {
         }.distinctBy { it.second }.sortedBy { it.first.lowercase(Locale.ROOT) }
     }
 
+    /**
+     * Real mouse-style app opening:
+     * 1. Looks for the app icon already visible on screen — if found, glides cursor & clicks it!
+     * 2. Otherwise returns to Home screen, scans launcher pages (swiping up to 2 pages with cursor trail),
+     *    highlights the app icon, moves the pointer over it, ripples & taps it to launch.
+     * 3. Falls back cleanly to direct PackageManager launch if the icon is tucked inside a folder or hidden.
+     */
+    suspend fun openAppWithLiveCursor(rawQuery: String): String {
+        val cleanQuery = HinglishTransliterator.toHinglish(rawQuery).trim()
+        if (cleanQuery.isEmpty()) return "Bolo kaunsa app kholna hai."
+
+        val service = MacDiveAccessibilityService.instance
+        if (service != null && !service.isGuardBlocking()) {
+            // 1. Check current screen first (instant mouse click if user is already on Home / Drawer)
+            CursorAgentBus.emit(CursorAgentEvent.HudStatus("Finding $cleanQuery…"))
+            if (service.findAndClickVisibleAppIcon(cleanQuery)) {
+                delay(420L)
+                return "${cleanQuery.replaceFirstChar { it.titlecase(Locale.ROOT) }} icon pe click kar diya!"
+            }
+
+            // 2. Navigate to Home screen and scan launcher pages like a human using a mouse
+            val curPkg = service.getCurrentPackage()
+            val alreadyHome = curPkg.contains("launcher", ignoreCase = true) ||
+                curPkg.contains("home", ignoreCase = true) ||
+                curPkg.contains("trebuchet", ignoreCase = true)
+            if (!alreadyHome) {
+                CursorAgentBus.emit(CursorAgentEvent.HudStatus("Going Home…"))
+                service.performVoiceGlobalAction("HOME")
+                delay(620L)
+                if (service.findAndClickVisibleAppIcon(cleanQuery)) {
+                    delay(420L)
+                    return "${cleanQuery.replaceFirstChar { it.titlecase(Locale.ROOT) }} mil gaya — click karke khol raha hoon!"
+                }
+            }
+
+            // 3. Swipe across up to 2 launcher pages with visible cursor swipe trail to spot the icon
+            repeat(2) {
+                if (!service.isGuardBlocking()) {
+                    service.scrollOrSwipe("LEFT")
+                    delay(680L)
+                    if (service.findAndClickVisibleAppIcon(cleanQuery)) {
+                        delay(420L)
+                        return "${cleanQuery.replaceFirstChar { it.titlecase(Locale.ROOT) }} icon mil gaya — click kar diya!"
+                    }
+                }
+            }
+        }
+
+        // 4. Reliable fallback if icon wasn't on those launcher pages or Accessibility is off
+        return launchAppByName(cleanQuery)
+    }
+
     fun launchAppByName(rawQuery: String): String {
-        val query = rawQuery.trim().lowercase(Locale.ROOT)
-        if (query.isEmpty()) return "Please tell me which app to open."
+        val query = HinglishTransliterator.toHinglish(rawQuery).trim().lowercase(Locale.ROOT)
+        if (query.isEmpty()) return "Bolo kaunsa app kholna hai."
 
         // Common Hinglish / short aliases
         val aliasPackages = mapOf(
@@ -402,11 +455,11 @@ class DeviceController(private val context: Context) {
         if (exact != null) {
             val launch = pm.getLaunchIntentForPackage(exact.second)
             if (launch != null && openIntentSafe(launch)) {
-                return "Opening ${exact.first}."
+                return "${exact.first} khol raha hoon."
             }
         }
 
-        return "Couldn't find \"$rawQuery\" installed on this phone."
+        return "\"$rawQuery\" phone mein install nahi mila."
     }
 
     fun startTimer(seconds: Int, label: String = "MACdive Timer"): String {
