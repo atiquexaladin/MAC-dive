@@ -384,6 +384,18 @@ class DeviceController(private val context: Context) {
         "sms" to listOf("com.google.android.apps.messaging", "com.samsung.android.messaging"),
         "phone" to listOf("com.google.android.dialer", "com.samsung.android.dialer"),
         "dialer" to listOf("com.google.android.dialer", "com.samsung.android.dialer"),
+        "bgmi" to listOf("com.pubg.imobile"),
+        "battlegrounds mobile india" to listOf("com.pubg.imobile"),
+        "pubg" to listOf("com.tencent.ig", "com.pubg.imobile"),
+        "capcut" to listOf("com.lemon.lvoverseas"),
+        "free fire" to listOf("com.dts.freefireth", "com.dts.freefiremax"),
+        "vn" to listOf("com.frontrow.vlog"),
+        "kinemaster" to listOf("com.nexstreaming.app.kinemasterfree"),
+        "picsart" to listOf("com.picsart.studio"),
+        "snapseed" to listOf("com.niksoftware.snapseed"),
+        "meesho" to listOf("com.meesho.supply"),
+        "flipkart" to listOf("com.flipkart.android"),
+        "amazon" to listOf("in.amazon.mShop.android.shopping"),
     )
 
     private fun resolveTargetApp(rawQuery: String): ResolvedApp? {
@@ -888,10 +900,20 @@ class DeviceController(private val context: Context) {
         return service.clickByNodeId(nodeId)
     }
 
+    private fun normalizeClickTarget(raw: String): String {
+        return HinglishTransliterator.toHinglish(raw)
+            .replace(Regex("""(?i)\b(nyu|niyu|nu)\b"""), "new")
+            .replace(Regex("""(?i)\b(kaipakat|kaip\s+kat|kap\s+kat|kapkat)\b"""), "capcut")
+            .replace(Regex("""(?i)\b(bijiema+i+e*|bijiemai|bijiyemai)\b"""), "bgmi")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
     fun clickScreenTextResult(target: String): Pair<Boolean, String> {
+        val clean = normalizeClickTarget(target)
         val service = MacDiveAccessibilityService.instance
-            ?: return false to "Enable MACdive Voice Control in Accessibility settings to tap \"$target\" on any app."
-        return service.clickByQueryResult(target)
+            ?: return false to "Enable MACdive Voice Control in Accessibility settings to tap \"$clean\" on any app."
+        return service.clickByQueryResult(clean)
     }
 
     fun captureScreenPrompt(maxElements: Int = 36): String {
@@ -905,12 +927,13 @@ class DeviceController(private val context: Context) {
     }
 
     fun clickScreenText(target: String): String {
+        val clean = normalizeClickTarget(target)
         val service = MacDiveAccessibilityService.instance
         if (service == null) {
             openSettingsScreen("ACCESSIBILITY")
-            return "Enable MACdive Voice Control in Accessibility settings to tap \"$target\" on any app."
+            return "Enable MACdive Voice Control in Accessibility settings to tap \"$clean\" on any app."
         }
-        return service.clickByQuery(target)
+        return service.clickByQuery(clean)
     }
 
     fun typeOnScreen(text: String, submit: Boolean, targetNodeId: Int? = null): String {

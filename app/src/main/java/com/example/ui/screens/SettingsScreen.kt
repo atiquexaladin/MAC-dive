@@ -92,24 +92,23 @@ fun SettingsScreen(
     llmTestStatus: String?,
     onSaveLlmProvider: (LlmProviderPreset, String, String, String?) -> Unit,
     onTestLlmProvider: (LlmProviderPreset, String, String, String?) -> Unit,
+    onClearLlmApiKey: (LlmProviderPreset) -> Unit,
     onClearHistory: () -> Unit,
     bottomPadding: PaddingValues,
 ) {
     var selectedProvider by remember(settings.llmProvider) { mutableStateOf(settings.llmProvider) }
-    var baseUrlInput by remember(settings.llmProvider, settings.llmBaseUrl) {
-        mutableStateOf(settings.llmBaseUrl.ifBlank { settings.llmProvider.defaultBaseUrl })
+    var baseUrlInput by remember(settings.llmProvider) {
+        mutableStateOf(settings.savedBaseUrlFor(settings.llmProvider))
     }
-    var modelIdInput by remember(settings.llmProvider, settings.llmModelId) {
-        mutableStateOf(settings.llmModelId.ifBlank { settings.llmProvider.defaultModel })
+    var modelIdInput by remember(settings.llmProvider) {
+        mutableStateOf(settings.savedModelFor(settings.llmProvider))
     }
     var apiKeyInput by remember { mutableStateOf("") }
-    val hasSavedKey = settings.encryptedApiKey.isNotBlank()
+    val hasSavedKeyForSelected = settings.hasSavedKeyFor(selectedProvider)
 
-    LaunchedEffect(selectedProvider) {
-        if (selectedProvider != settings.llmProvider) {
-            baseUrlInput = selectedProvider.defaultBaseUrl
-            modelIdInput = selectedProvider.defaultModel
-        }
+    LaunchedEffect(selectedProvider, settings.providerModelsMap, settings.providerBaseUrlsMap) {
+        baseUrlInput = settings.savedBaseUrlFor(selectedProvider)
+        modelIdInput = settings.savedModelFor(selectedProvider)
     }
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -277,20 +276,32 @@ fun SettingsScreen(
             }
 
             item(key = "ai_gateway") {
-                MacDiveSurfaceCard {
+                MacDiveSurfaceCard(
+                    borderColor = if (settings.llmProvider != LlmProviderPreset.LOCAL_ONLY) CyanPrimary.copy(alpha = 0.55f) else BorderSubtle,
+                ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(Icons.Rounded.Hub, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
-                            Text("AI Agent Provider", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Hub, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                                Text("Online AI Providers (GPTs)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            }
+                            StatusPillBadge(
+                                label = if (settings.llmProvider == LlmProviderPreset.LOCAL_ONLY) "LOCAL" else settings.llmProvider.label.uppercase(),
+                                color = if (settings.llmProvider == LlmProviderPreset.LOCAL_ONLY) EmeraldLight else CyanBright,
+                            )
                         }
                         Text(
-                            "Keep On-Device (default, 0 keys) or connect your own Gemini, OpenAI, Groq, DeepSeek, OpenRouter, or local Ollama endpoint. Keys are encrypted via Android Keystore.",
+                            "Apni API key dalke Gemini, ChatGPT, Claude, Groq, Perplexity, Mistral, Grok, DeepSeek, OpenRouter, Together AI, ya Ollama use karein. Har provider ki key alag save hoti hai (encrypted in Android Keystore).",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextMuted,
                         )
@@ -299,26 +310,48 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             LlmProviderPreset.entries.forEach { preset ->
-                                val active = selectedProvider == preset
-                                Box(
+                                val selected = selectedProvider == preset
+                                val isLive = settings.llmProvider == preset &&
+                                    (preset == LlmProviderPreset.LOCAL_ONLY || !preset.requiresApiKey || settings.hasSavedKeyFor(preset))
+                                val savedDot = preset != LlmProviderPreset.LOCAL_ONLY && settings.hasSavedKeyFor(preset)
+                                Row(
                                     modifier = Modifier
                                         .testTag("provider_${preset.id}")
                                         .minimumInteractiveComponentSize()
                                         .clip(CircleShape)
-                                        .background(if (active) CyanContainer else SurfaceElevated)
-                                        .border(1.dp, if (active) CyanPrimary else BorderSubtle, CircleShape)
+                                        .background(if (selected) CyanContainer else SurfaceElevated)
+                                        .border(
+                                            1.dp,
+                                            when {
+                                                selected -> CyanPrimary
+                                                isLive -> EmeraldLight
+                                                else -> BorderSubtle
+                                            },
+                                            CircleShape,
+                                        )
                                         .clickable {
                                             selectedProvider = preset
-                                            baseUrlInput = preset.defaultBaseUrl
-                                            modelIdInput = preset.defaultModel
+                                            baseUrlInput = settings.savedBaseUrlFor(preset)
+                                            modelIdInput = settings.savedModelFor(preset)
                                             apiKeyInput = ""
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
+                                    if (savedDot) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(EmeraldLight),
+                                        )
+                                    }
                                     Text(
                                         text = preset.label,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) CyanBright else TextSecondary,
+                                        color = if (selected) CyanBright else TextSecondary,
+                                        fontWeight = if (selected || isLive) FontWeight.Bold else FontWeight.Medium,
                                     )
                                 }
                             }
@@ -333,27 +366,50 @@ fun SettingsScreen(
                                 unfocusedLabelColor = TextMuted,
                             )
                             OutlinedTextField(
-                                value = baseUrlInput,
-                                onValueChange = { baseUrlInput = it },
-                                label = { Text("Base URL") },
-                                singleLine = true,
-                                colors = fieldColors,
-                                modifier = Modifier.fillMaxWidth().testTag("llm_base_url_input"),
-                            )
-                            OutlinedTextField(
                                 value = modelIdInput,
                                 onValueChange = { modelIdInput = it },
-                                label = { Text("Model ID") },
+                                label = { Text("${selectedProvider.label} Model ID") },
                                 singleLine = true,
                                 colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth().testTag("llm_model_id_input"),
                             )
+                            if (selectedProvider.suggestedModels.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    selectedProvider.suggestedModels.forEach { presetModel ->
+                                        val chosen = modelIdInput.trim() == presetModel
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (chosen) CyanContainer else SurfaceElevated)
+                                                .border(1.dp, if (chosen) CyanPrimary else BorderSubtle, RoundedCornerShape(10.dp))
+                                                .clickable { modelIdInput = presetModel }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                text = presetModel.substringAfterLast('/'),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (chosen) CyanBright else TextSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             if (selectedProvider.requiresApiKey) {
                                 OutlinedTextField(
                                     value = apiKeyInput,
                                     onValueChange = { apiKeyInput = it },
                                     label = {
-                                        Text(if (hasSavedKey && apiKeyInput.isBlank()) "API Key (saved — leave blank to keep)" else "API Key")
+                                        Text(
+                                            if (hasSavedKeyForSelected && apiKeyInput.isBlank()) {
+                                                "${selectedProvider.label} API Key (saved ✓)"
+                                            } else {
+                                                "${selectedProvider.label} API Key (${selectedProvider.apiKeyHint})"
+                                            }
+                                        )
                                     },
                                     singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
@@ -361,6 +417,14 @@ fun SettingsScreen(
                                     modifier = Modifier.fillMaxWidth().testTag("llm_api_key_input"),
                                 )
                             }
+                            OutlinedTextField(
+                                value = baseUrlInput,
+                                onValueChange = { baseUrlInput = it },
+                                label = { Text("Base URL") },
+                                singleLine = true,
+                                colors = fieldColors,
+                                modifier = Modifier.fillMaxWidth().testTag("llm_base_url_input"),
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -375,21 +439,39 @@ fun SettingsScreen(
                                         )
                                     },
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f).testTag("llm_test_button"),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("llm_test_button"),
                                 ) {
                                     Text("Test", color = CyanBright)
                                 }
                                 Button(
                                     onClick = {
-                                        val keyArg = if (apiKeyInput.isNotBlank()) apiKeyInput else if (selectedProvider == settings.llmProvider) null else ""
+                                        val keyArg = if (apiKeyInput.isNotBlank()) apiKeyInput else null
                                         onSaveLlmProvider(selectedProvider, baseUrlInput, modelIdInput, keyArg)
                                         apiKeyInput = ""
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary, contentColor = ObsidianBg),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f).testTag("llm_save_button"),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("llm_save_button"),
                                 ) {
-                                    Text("Save", fontWeight = FontWeight.Bold)
+                                    Text("Use Active", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (selectedProvider.requiresApiKey && hasSavedKeyForSelected) {
+                                OutlinedButton(
+                                    onClick = { onClearLlmApiKey(selectedProvider) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("llm_clear_key_button"),
+                                ) {
+                                    Text("Clear ${selectedProvider.label} Key", color = RoseAlert)
                                 }
                             }
                         } else if (settings.llmProvider != LlmProviderPreset.LOCAL_ONLY) {
@@ -397,7 +479,10 @@ fun SettingsScreen(
                                 onClick = { onSaveLlmProvider(LlmProviderPreset.LOCAL_ONLY, "", "", "") },
                                 colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary, contentColor = ObsidianBg),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().testTag("llm_use_local_button"),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("llm_use_local_button"),
                             ) {
                                 Text("Switch to On-Device Only", fontWeight = FontWeight.Bold)
                             }

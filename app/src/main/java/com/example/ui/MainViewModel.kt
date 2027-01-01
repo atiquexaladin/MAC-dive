@@ -739,23 +739,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         plainApiKey: String?,
     ) {
         viewModelScope.launch {
+            val cleanUrl = baseUrl.trim().ifBlank { provider.defaultBaseUrl }
+            val cleanModel = modelId.trim().ifBlank { provider.defaultModel }
+            val updateKey = plainApiKey != null
             val encrypted = when {
                 provider == LlmProviderPreset.LOCAL_ONLY -> ""
-                plainApiKey == null -> settings.value.encryptedApiKey // preserve existing key
+                plainApiKey == null -> settings.value.encryptedKeyFor(provider)
                 plainApiKey.isBlank() -> ""
-                else -> SecureKeyStore.encrypt(plainApiKey)
+                else -> SecureKeyStore.encrypt(plainApiKey.trim())
             }
             settingsRepository.setLlmProviderConfig(
                 provider = provider,
-                baseUrl = baseUrl.ifBlank { provider.defaultBaseUrl },
-                modelId = modelId.ifBlank { provider.defaultModel },
+                baseUrl = cleanUrl,
+                modelId = cleanModel,
                 encryptedApiKey = encrypted,
+                updateKeyInMap = updateKey,
             )
             _llmTestStatus.value = if (provider == LlmProviderPreset.LOCAL_ONLY) {
                 "Switched to On-Device mode (100% private)."
             } else {
-                "Saved ${provider.label} provider config (key encrypted in Android Keystore)."
+                "Active Online AI: ${provider.label} ($cleanModel) — saved!"
             }
+        }
+    }
+
+    fun clearLlmApiKey(provider: LlmProviderPreset) {
+        viewModelScope.launch {
+            settingsRepository.clearApiKeyForProvider(provider)
+            _llmTestStatus.value = "Cleared saved API key for ${provider.label}."
         }
     }
 
@@ -767,16 +778,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             _llmTestStatus.value = "Testing connection to ${provider.label}…"
+            val cleanUrl = baseUrl.trim().ifBlank { provider.defaultBaseUrl }
+            val cleanModel = modelId.trim().ifBlank { provider.defaultModel }
             val encrypted = if (plainApiKey.isNullOrBlank()) {
-                settings.value.encryptedApiKey
+                settings.value.encryptedKeyFor(provider)
             } else {
-                SecureKeyStore.encrypt(plainApiKey)
+                SecureKeyStore.encrypt(plainApiKey.trim())
+            }
+            val updatedKeysMap = settings.value.encryptedApiKeysMap.toMutableMap().apply {
+                if (encrypted.isNotBlank()) put(provider.id, encrypted)
+            }
+            val updatedModelsMap = settings.value.providerModelsMap.toMutableMap().apply {
+                put(provider.id, cleanModel)
+            }
+            val updatedUrlsMap = settings.value.providerBaseUrlsMap.toMutableMap().apply {
+                put(provider.id, cleanUrl)
             }
             val candidate = settings.value.copy(
                 llmProvider = provider,
-                llmBaseUrl = baseUrl.ifBlank { provider.defaultBaseUrl },
-                llmModelId = modelId.ifBlank { provider.defaultModel },
+                llmBaseUrl = cleanUrl,
+                llmModelId = cleanModel,
                 encryptedApiKey = encrypted,
+                encryptedApiKeysMap = updatedKeysMap,
+                providerModelsMap = updatedModelsMap,
+                providerBaseUrlsMap = updatedUrlsMap,
             )
             val res = RemoteLlmClient.testConnection(candidate)
             _llmTestStatus.value = res.fold(

@@ -68,14 +68,109 @@ enum class LlmProviderPreset(
     val defaultBaseUrl: String,
     val defaultModel: String,
     val requiresApiKey: Boolean,
+    val apiKeyHint: String = "API Key",
+    val suggestedModels: List<String> = emptyList(),
 ) {
-    LOCAL_ONLY("LOCAL_ONLY", "On-Device", "", "", false),
-    GEMINI("GEMINI", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", true),
-    OPENAI("OPENAI", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", true),
-    GROQ("GROQ", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", true),
-    OPENROUTER("OPENROUTER", "OpenRouter", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash", true),
-    DEEPSEEK("DEEPSEEK", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", true),
-    OLLAMA("OLLAMA", "Ollama", "http://192.168.1.100:11434/v1", "qwen2.5:3b", false);
+    LOCAL_ONLY("LOCAL_ONLY", "On-Device", "", "", false, "", emptyList()),
+    GEMINI(
+        id = "GEMINI",
+        label = "Gemini",
+        defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+        defaultModel = "gemini-2.5-flash",
+        requiresApiKey = true,
+        apiKeyHint = "AIza...",
+        suggestedModels = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"),
+    ),
+    OPENAI(
+        id = "OPENAI",
+        label = "ChatGPT",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultModel = "gpt-4o-mini",
+        requiresApiKey = true,
+        apiKeyHint = "sk-...",
+        suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"),
+    ),
+    CLAUDE(
+        id = "CLAUDE",
+        label = "Claude",
+        defaultBaseUrl = "https://api.anthropic.com/v1",
+        defaultModel = "claude-3-5-haiku-latest",
+        requiresApiKey = true,
+        apiKeyHint = "sk-ant-...",
+        suggestedModels = listOf("claude-3-5-haiku-latest", "claude-3-5-sonnet-latest", "claude-3-7-sonnet-latest"),
+    ),
+    GROQ(
+        id = "GROQ",
+        label = "Groq",
+        defaultBaseUrl = "https://api.groq.com/openai/v1",
+        defaultModel = "llama-3.3-70b-versatile",
+        requiresApiKey = true,
+        apiKeyHint = "gsk_...",
+        suggestedModels = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen-2.5-32b"),
+    ),
+    PERPLEXITY(
+        id = "PERPLEXITY",
+        label = "Perplexity",
+        defaultBaseUrl = "https://api.perplexity.ai",
+        defaultModel = "sonar",
+        requiresApiKey = true,
+        apiKeyHint = "pplx-...",
+        suggestedModels = listOf("sonar", "sonar-pro"),
+    ),
+    MISTRAL(
+        id = "MISTRAL",
+        label = "Mistral",
+        defaultBaseUrl = "https://api.mistral.ai/v1",
+        defaultModel = "mistral-small-latest",
+        requiresApiKey = true,
+        apiKeyHint = "Mistral key",
+        suggestedModels = listOf("mistral-small-latest", "mistral-medium-latest", "mistral-large-latest"),
+    ),
+    GROK(
+        id = "GROK",
+        label = "Grok (xAI)",
+        defaultBaseUrl = "https://api.x.ai/v1",
+        defaultModel = "grok-2-latest",
+        requiresApiKey = true,
+        apiKeyHint = "xai-...",
+        suggestedModels = listOf("grok-2-latest", "grok-beta"),
+    ),
+    DEEPSEEK(
+        id = "DEEPSEEK",
+        label = "DeepSeek",
+        defaultBaseUrl = "https://api.deepseek.com/v1",
+        defaultModel = "deepseek-chat",
+        requiresApiKey = true,
+        apiKeyHint = "sk-...",
+        suggestedModels = listOf("deepseek-chat", "deepseek-reasoner"),
+    ),
+    OPENROUTER(
+        id = "OPENROUTER",
+        label = "OpenRouter",
+        defaultBaseUrl = "https://openrouter.ai/api/v1",
+        defaultModel = "google/gemini-2.5-flash",
+        requiresApiKey = true,
+        apiKeyHint = "sk-or-...",
+        suggestedModels = listOf("google/gemini-2.5-flash", "openai/gpt-4o-mini", "anthropic/claude-3.5-haiku"),
+    ),
+    TOGETHER(
+        id = "TOGETHER",
+        label = "Together AI",
+        defaultBaseUrl = "https://api.together.xyz/v1",
+        defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        requiresApiKey = true,
+        apiKeyHint = "Together key",
+        suggestedModels = listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo"),
+    ),
+    OLLAMA(
+        id = "OLLAMA",
+        label = "Ollama",
+        defaultBaseUrl = "http://192.168.1.100:11434/v1",
+        defaultModel = "qwen2.5:3b",
+        requiresApiKey = false,
+        apiKeyHint = "Optional",
+        suggestedModels = listOf("qwen2.5:3b", "llama3.2:3b", "gemma3:4b"),
+    );
 
     companion object {
         fun fromId(id: String?): LlmProviderPreset = entries.firstOrNull { it.id == id } ?: LOCAL_ONLY
@@ -101,7 +196,31 @@ data class MacDiveSettings(
     val llmBaseUrl: String = "",
     val llmModelId: String = "",
     val encryptedApiKey: String = "",
-)
+    val encryptedApiKeysMap: Map<String, String> = emptyMap(),
+    val providerModelsMap: Map<String, String> = emptyMap(),
+    val providerBaseUrlsMap: Map<String, String> = emptyMap(),
+) {
+    fun encryptedKeyFor(provider: LlmProviderPreset): String {
+        val fromMap = encryptedApiKeysMap[provider.id].orEmpty()
+        if (fromMap.isNotBlank()) return fromMap
+        return if (provider == llmProvider) encryptedApiKey else ""
+    }
+
+    fun hasSavedKeyFor(provider: LlmProviderPreset): Boolean =
+        encryptedKeyFor(provider).isNotBlank()
+
+    fun savedModelFor(provider: LlmProviderPreset): String {
+        val fromMap = providerModelsMap[provider.id].orEmpty()
+        if (fromMap.isNotBlank()) return fromMap
+        return if (provider == llmProvider && llmModelId.isNotBlank()) llmModelId else provider.defaultModel
+    }
+
+    fun savedBaseUrlFor(provider: LlmProviderPreset): String {
+        val fromMap = providerBaseUrlsMap[provider.id].orEmpty()
+        if (fromMap.isNotBlank()) return fromMap
+        return if (provider == llmProvider && llmBaseUrl.isNotBlank()) llmBaseUrl else provider.defaultBaseUrl
+    }
+}
 
 class SettingsRepository(private val context: Context) {
     private object Keys {
@@ -123,9 +242,26 @@ class SettingsRepository(private val context: Context) {
         val LLM_BASE_URL = stringPreferencesKey("llm_base_url")
         val LLM_MODEL_ID = stringPreferencesKey("llm_model_id")
         val LLM_ENCRYPTED_API_KEY = stringPreferencesKey("llm_encrypted_api_key")
+        val LLM_ENCRYPTED_KEYS_JSON = stringPreferencesKey("llm_encrypted_api_keys_json")
+        val LLM_PROVIDER_MODELS_JSON = stringPreferencesKey("llm_provider_models_json")
+        val LLM_PROVIDER_URLS_JSON = stringPreferencesKey("llm_provider_urls_json")
     }
 
     val settingsFlow: Flow<MacDiveSettings> = context.macDiveDataStore.data.map { prefs ->
+        val provider = LlmProviderPreset.fromId(prefs[Keys.LLM_PROVIDER])
+        val keysMap = decodeStringMap(prefs[Keys.LLM_ENCRYPTED_KEYS_JSON]).toMutableMap()
+        val legacyKey = prefs[Keys.LLM_ENCRYPTED_API_KEY].orEmpty()
+        if (legacyKey.isNotBlank() && provider != LlmProviderPreset.LOCAL_ONLY && keysMap[provider.id].isNullOrBlank()) {
+            keysMap[provider.id] = legacyKey
+        }
+        val modelsMap = decodeStringMap(prefs[Keys.LLM_PROVIDER_MODELS_JSON])
+        val urlsMap = decodeStringMap(prefs[Keys.LLM_PROVIDER_URLS_JSON])
+        val activeKey = if (provider == LlmProviderPreset.LOCAL_ONLY) {
+            ""
+        } else {
+            keysMap[provider.id].orEmpty().ifBlank { legacyKey }
+        }
+
         MacDiveSettings(
             voiceLanguage = VoiceLanguage.fromId(prefs[Keys.VOICE_LANGUAGE]),
             activeEngine = ParserEngine.fromId(prefs[Keys.ACTIVE_ENGINE]),
@@ -141,10 +277,13 @@ class SettingsRepository(private val context: Context) {
             activeLocalModelPath = prefs[Keys.ACTIVE_LOCAL_MODEL].orEmpty(),
             talkLocalModelPath = prefs[Keys.TALK_LOCAL_MODEL].orEmpty(),
             actionLocalModelPath = prefs[Keys.ACTION_LOCAL_MODEL].orEmpty(),
-            llmProvider = LlmProviderPreset.fromId(prefs[Keys.LLM_PROVIDER]),
+            llmProvider = provider,
             llmBaseUrl = prefs[Keys.LLM_BASE_URL].orEmpty(),
             llmModelId = prefs[Keys.LLM_MODEL_ID].orEmpty(),
-            encryptedApiKey = prefs[Keys.LLM_ENCRYPTED_API_KEY].orEmpty(),
+            encryptedApiKey = activeKey,
+            encryptedApiKeysMap = keysMap.toMap(),
+            providerModelsMap = modelsMap,
+            providerBaseUrlsMap = urlsMap,
         )
     }
 
@@ -209,12 +348,77 @@ class SettingsRepository(private val context: Context) {
         baseUrl: String,
         modelId: String,
         encryptedApiKey: String,
+        updateKeyInMap: Boolean = true,
     ) {
-        context.macDiveDataStore.edit {
-            it[Keys.LLM_PROVIDER] = provider.id
-            it[Keys.LLM_BASE_URL] = baseUrl.trim()
-            it[Keys.LLM_MODEL_ID] = modelId.trim()
-            it[Keys.LLM_ENCRYPTED_API_KEY] = encryptedApiKey
+        context.macDiveDataStore.edit { prefs ->
+            val keysMap = decodeStringMap(prefs[Keys.LLM_ENCRYPTED_KEYS_JSON]).toMutableMap()
+            val modelsMap = decodeStringMap(prefs[Keys.LLM_PROVIDER_MODELS_JSON]).toMutableMap()
+            val urlsMap = decodeStringMap(prefs[Keys.LLM_PROVIDER_URLS_JSON]).toMutableMap()
+
+            val cleanUrl = baseUrl.trim()
+            val cleanModel = modelId.trim()
+
+            if (provider != LlmProviderPreset.LOCAL_ONLY) {
+                if (cleanUrl.isNotBlank()) urlsMap[provider.id] = cleanUrl
+                if (cleanModel.isNotBlank()) modelsMap[provider.id] = cleanModel
+                if (updateKeyInMap) {
+                    if (encryptedApiKey.isNotBlank()) {
+                        keysMap[provider.id] = encryptedApiKey
+                    } else {
+                        keysMap.remove(provider.id)
+                    }
+                }
+            }
+
+            val resolvedActiveKey = if (provider == LlmProviderPreset.LOCAL_ONLY) {
+                ""
+            } else {
+                keysMap[provider.id].orEmpty()
+            }
+
+            prefs[Keys.LLM_PROVIDER] = provider.id
+            prefs[Keys.LLM_BASE_URL] = cleanUrl
+            prefs[Keys.LLM_MODEL_ID] = cleanModel
+            prefs[Keys.LLM_ENCRYPTED_API_KEY] = resolvedActiveKey
+            prefs[Keys.LLM_ENCRYPTED_KEYS_JSON] = encodeStringMap(keysMap)
+            prefs[Keys.LLM_PROVIDER_MODELS_JSON] = encodeStringMap(modelsMap)
+            prefs[Keys.LLM_PROVIDER_URLS_JSON] = encodeStringMap(urlsMap)
         }
+    }
+
+    suspend fun clearApiKeyForProvider(provider: LlmProviderPreset) {
+        context.macDiveDataStore.edit { prefs ->
+            val keysMap = decodeStringMap(prefs[Keys.LLM_ENCRYPTED_KEYS_JSON]).toMutableMap()
+            keysMap.remove(provider.id)
+            prefs[Keys.LLM_ENCRYPTED_KEYS_JSON] = encodeStringMap(keysMap)
+            if (prefs[Keys.LLM_PROVIDER] == provider.id) {
+                prefs[Keys.LLM_ENCRYPTED_API_KEY] = ""
+            }
+        }
+    }
+
+    private fun decodeStringMap(json: String?): Map<String, String> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(json)
+            val result = mutableMapOf<String, String>()
+            val iter = obj.keys()
+            while (iter.hasNext()) {
+                val k = iter.next()
+                val v = obj.optString(k, "")
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    result[k] = v
+                }
+            }
+            result.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeStringMap(map: Map<String, String>): String {
+        val obj = org.json.JSONObject()
+        for ((k, v) in map) {
+            if (k.isNotBlank() && v.isNotBlank()) obj.put(k, v)
+        }
+        return obj.toString()
     }
 }

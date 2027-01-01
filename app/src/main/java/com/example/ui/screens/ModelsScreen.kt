@@ -138,6 +138,7 @@ fun ModelsScreen(
     onInstallHindiVoice: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenOnlineAiSettings: () -> Unit,
     bottomPadding: PaddingValues,
 ) {
     var selectedRecFilter by remember { mutableStateOf<ModelRole?>(null) }
@@ -256,10 +257,68 @@ fun ModelsScreen(
                 Column(modifier = Modifier.padding(bottom = 4.dp)) {
                     Text("Models & Hub", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
                     Text(
-                        "Active: ${settings.activeEngine.fullName}",
+                        "Active: ${com.example.core.AutonomousAgent.activeBrainLabel(settings)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = CyanBright,
                     )
+                }
+            }
+
+            item(key = "online_ai_shortcut") {
+                val isOnlineActive = com.example.core.RemoteLlmClient.isConfigured(settings)
+                val savedCount = com.example.data.local.LlmProviderPreset.entries.count {
+                    it != com.example.data.local.LlmProviderPreset.LOCAL_ONLY && settings.hasSavedKeyFor(it)
+                }
+                MacDiveSurfaceCard(
+                    borderColor = if (isOnlineActive) EmeraldGuard.copy(alpha = 0.6f) else CyanPrimary.copy(alpha = 0.5f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Online AI (Gemini • ChatGPT • Claude+)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StatusPillBadge(
+                                label = if (isOnlineActive) "ACTIVE" else if (savedCount > 0) "$savedCount SAVED" else "API KEY",
+                                color = if (isOnlineActive) EmeraldLight else CyanBright,
+                            )
+                        }
+                        Text(
+                            text = if (isOnlineActive) {
+                                "Abhi ${settings.llmProvider.label} (${com.example.core.RemoteLlmClient.effectiveModel(settings)}) chal raha hai — local 0.5B GGUF use nahi hoga."
+                            } else {
+                                "Super smart Hindi, Hinglish & English ke liye Gemini, ChatGPT, Claude, Groq, Perplexity, Mistral, Grok, DeepSeek ya OpenRouter API key lagayein."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                        Button(
+                            onClick = onOpenOnlineAiSettings,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isOnlineActive) EmeraldGuard else CyanPrimary,
+                                contentColor = ObsidianBg,
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_online_ai_settings_button"),
+                        ) {
+                            Text(
+                                text = if (isOnlineActive) "Switch / Manage Online AI" else "Connect Online AI (API Key)",
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                 }
             }
 

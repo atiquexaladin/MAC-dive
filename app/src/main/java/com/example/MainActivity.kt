@@ -493,6 +493,7 @@ private fun ScreenRouter(
             onInstallHindiVoice = viewModel::openHindiVoicePackInstaller,
             onOpenAccessibilitySettings = { viewModel.deviceController.openSettingsScreen("ACCESSIBILITY") },
             onOpenOverlaySettings = { viewModel.deviceController.openSettingsScreen("OVERLAY") },
+            onOpenOnlineAiSettings = { viewModel.selectTab(MacDiveTab.SETTINGS) },
             bottomPadding = contentBottomPadding,
         )
 
@@ -532,6 +533,7 @@ private fun ScreenRouter(
             llmTestStatus = llmTestStatus,
             onSaveLlmProvider = viewModel::saveLlmProviderConfig,
             onTestLlmProvider = viewModel::testLlmProviderConnection,
+            onClearLlmApiKey = viewModel::clearLlmApiKey,
             onClearHistory = viewModel::clearHistory,
             bottomPadding = contentBottomPadding,
         )

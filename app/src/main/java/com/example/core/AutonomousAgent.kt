@@ -79,10 +79,21 @@ object AutonomousAgent {
     }
 
     fun activeBrainLabel(settings: MacDiveSettings): String = when {
-        RemoteLlmClient.isConfigured(settings) -> settings.llmProvider.label
+        RemoteLlmClient.isConfigured(settings) -> {
+            val m = RemoteLlmClient.effectiveModel(settings).substringAfterLast('/')
+            "${settings.llmProvider.label} · ${m.take(18)}"
+        }
         settings.actionLocalModelPath.isNotBlank() || LocalLlmEngine.isReady -> "Action GGUF"
         settings.talkLocalModelPath.isNotBlank() -> "Talk GGUF"
         else -> "Fast Agent"
+    }
+
+    private fun isCasualChat(text: String): Boolean {
+        val l = text.lowercase(Locale.ROOT)
+        val actionKeywords = Regex(
+            """(?i)\b(open|khol|kholo|click|tap|daba|dabao|type|likh|likho|scroll|swipe|back|home|screenshot|torch|flash|volume|awaaz|brightness|alarm|timer|call|sms|whatsapp|search|dhund|play|bajao|pause|next|previous|scan|map|setting)\b"""
+        )
+        return !actionKeywords.containsMatchIn(l)
     }
 
     private fun hasAnyLocalModel(settings: MacDiveSettings): Boolean =
@@ -147,9 +158,66 @@ object AutonomousAgent {
             return AgentOutcome(reply = conv, actionLabel = settings.activeEngine.shortLabel.uppercase(Locale.ROOT))
         }
 
-        // 5. Autonomous Observe -> Decide -> Act -> Verify loop using Remote LLM or Action/Talk Local GGUF!
+        // 5. Route casual conversation cleanly to the active Online AI OR Talk Local GGUF
+        //    (NEVER dump casual chat into the tiny Action JSON model!)
         val hasRemote = RemoteLlmClient.isConfigured(settings)
         val hasLocal = hasAnyLocalModel(settings)
+        val casual = isCasualChat(trimmed)
+
+        if (casual && hasRemote) {
+            val screen = deviceController.captureScreenPrompt(20)
+            val res = RemoteLlmClient.chatReply(
+                settings = settings,
+                userText = trimmed,
+                screenPrompt = screen,
+                language = settings.voiceLanguage,
+            )
+            return res.fold(
+                onSuccess = { replyText ->
+                    val clean = replyText.ifBlank { "Haan bhai, boliye aur kya madad karun?" }
+                    AgentOutcome(reply = clean, actionLabel = settings.llmProvider.label.uppercase(Locale.ROOT))
+                },
+                onFailure = { err ->
+                    AgentOutcome(
+                        reply = "${settings.llmProvider.label} error: ${err.localizedMessage ?: "API call failed"}",
+                        actionLabel = "ERROR",
+                    )
+                },
+            )
+        }
+
+        if (casual && hasLocal) {
+            val talkPath = settings.talkLocalModelPath.ifBlank { settings.activeLocalModelPath }
+            val loaded = LocalLlmEngine.ensureModelLoadedForRole(
+                preferredPath = talkPath,
+                fallbackPath = settings.actionLocalModelPath.ifBlank { settings.activeLocalModelPath },
+            )
+            if (!loaded) {
+                return AgentOutcome(
+                    reply = "Talk model load nahi hua — Models tab se Qwen2.5 1.5B download/select karein ya Settings mein Gemini / ChatGPT API key lagayein.",
+                    actionLabel = "TIP",
+                )
+            }
+            val llmRes = LocalLlmEngine.generateHinglishReply(
+                userText = trimmed,
+                screenContext = deviceController.captureScreenPrompt(16).takeIf { it.isNotBlank() },
+                language = settings.voiceLanguage,
+            )
+            return llmRes.fold(
+                onSuccess = { aiReply ->
+                    val tok = if (aiReply.tokensPerSecond > 0f) "TALK • %.1f tok/s".format(aiReply.tokensPerSecond) else "TALK GGUF"
+                    AgentOutcome(reply = aiReply.text, actionLabel = tok)
+                },
+                onFailure = { err ->
+                    AgentOutcome(
+                        reply = "Talk model error: ${err.localizedMessage ?: "failed"}",
+                        actionLabel = "ERROR",
+                    )
+                },
+            )
+        }
+
+        // 6. Autonomous Observe -> Decide -> Act -> Verify loop using active Online AI or Action GGUF!
         if (hasRemote || hasLocal) {
             CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
             return try {
@@ -166,11 +234,11 @@ object AutonomousAgent {
             }
         }
 
-        // 6. Helpful fallback when no LLM is connected/loaded (always Hinglish Roman script!)
+        // 7. Helpful fallback when no LLM is connected/loaded (always Hinglish Roman script!)
         val fallback = if (HindiSpeechFormatter.isHindiVoice(settings.voiceLanguage)) {
-            "Samajh nahi aaya bhai — \"YouTube kholo\", \"songs search karo\", ya Models tab se Qwen2.5 0.5B download karke Load karo."
+            "Samajh nahi aaya bhai — \"YouTube kholo\", \"songs search karo\", ya Settings mein Gemini / ChatGPT API key add karein."
         } else {
-            "Didn't catch that — try \"open YouTube\", \"search biryani on YouTube\", or load Qwen2.5 0.5B in Models."
+            "Didn't catch that — try \"open YouTube\", add a Gemini / ChatGPT key in Settings, or load a local model."
         }
         return AgentOutcome(reply = fallback, actionLabel = "TIP")
     }

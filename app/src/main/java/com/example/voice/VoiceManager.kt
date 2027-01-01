@@ -104,7 +104,7 @@ class VoiceManager(
                                 isTtsSpeaking = false
                                 lastSpokenAtMs = System.currentTimeMillis()
                                 if (handsFreeSession && continuousEnabled) {
-                                    scheduleResume(850L)
+                                    scheduleResume(1200L)
                                 }
                             }
 
@@ -112,7 +112,7 @@ class VoiceManager(
                                 isTtsSpeaking = false
                                 lastSpokenAtMs = System.currentTimeMillis()
                                 if (handsFreeSession && continuousEnabled) {
-                                    scheduleResume(850L)
+                                    scheduleResume(1200L)
                                 }
                             }
                         })
@@ -247,12 +247,14 @@ class VoiceManager(
         if (prev.isBlank()) return false
         if (isTtsSpeaking) return true
         val age = System.currentTimeMillis() - lastSpokenAtMs
-        if (age > 12_000L) return false
-        val hWords = heard.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.length >= 3 }.toSet()
-        val pWords = prev.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.length >= 3 }.toSet()
+        if (age > 14_000L) return false
+        val cleanHeard = heard.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+        val cleanPrev = prev.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+        val hWords = cleanHeard.split(Regex("""\s+""")).filter { it.length >= 2 }.toSet()
+        val pWords = cleanPrev.split(Regex("""\s+""")).filter { it.length >= 2 }.toSet()
         if (hWords.size < 2 || pWords.isEmpty()) return false
         val overlap = hWords.count { it in pWords }.toFloat() / hWords.size.toFloat()
-        return overlap >= 0.5f
+        return overlap >= 0.45f
     }
 
     private fun startListeningInternal(
@@ -541,12 +543,14 @@ class VoiceManager(
             val spoken = HindiSpeechFormatter.formatForTts(text, language)
             lastSpokenText = "$text $spoken"
             lastSpokenAtMs = System.currentTimeMillis()
+            isTtsSpeaking = true
             applyBestTtsVoice(tts, language)
             tts.setPitch(1.0f)
             tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
             tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_reply_${System.currentTimeMillis()}")
         } catch (_: Exception) {
-            if (handsFreeSession && continuousEnabled) scheduleResume(650L)
+            isTtsSpeaking = false
+            if (handsFreeSession && continuousEnabled) scheduleResume(850L)
         }
     }
 

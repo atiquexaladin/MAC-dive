@@ -410,6 +410,17 @@ object CommandParser {
             "gallery" to "Gallery",
             "telegram" to "Telegram",
             "play store" to "Play Store",
+            "capcut" to "CapCut",
+            "bgmi" to "BGMI",
+            "pubg" to "PUBG",
+            "free fire" to "Free Fire",
+            "vn" to "VN",
+            "kinemaster" to "KineMaster",
+            "snapseed" to "Snapseed",
+            "picsart" to "PicsArt",
+            "meesho" to "Meesho",
+            "flipkart" to "Flipkart",
+            "amazon" to "Amazon",
             "clock" to "Clock",
             "phone" to "Phone",
         )
@@ -493,6 +504,11 @@ object CommandParser {
             "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp", "व्हाट्सअप" to "whatsapp", "वाट्सएप" to "whatsapp", "वाट्सऐप" to "whatsapp",
             "इंस्टाग्राम" to "instagram", "इंस्टा ग्राम" to "instagram", "इंस्टा" to "instagram",
             "फेसबुक" to "facebook", "टेलीग्राम" to "telegram", "स्पॉटिफाई" to "spotify",
+            "कैपकट" to "capcut", "कैप कट" to "capcut", "कपकट" to "capcut",
+            "बीजीएमआई" to "bgmi", "बीजीएमई" to "bgmi", "पबजी" to "pubg", "फ्री फायर" to "free fire",
+            "स्नैपसीड" to "snapseed", "काइनमास्टर" to "kinemaster", "पिक्सआर्ट" to "picsart",
+            "मीशो" to "meesho", "फ्लिपकार्ट" to "flipkart", "अमेज़न" to "amazon",
+            "न्यू" to "new", "एडिट" to "edit", "क्रिएट" to "create", "प्रोजेक्ट" to "project",
             "गूगल" to "google", "क्रोम" to "chrome", "कैमरा" to "camera", "कैलकुलेटर" to "calculator",
             "सेटिंग्स" to "settings", "सेटिंग" to "settings", "गैलरी" to "gallery",
             "मैप्स" to "maps", "मैप" to "maps", "प्ले स्टोर" to "play store", "जीमेल" to "gmail",
@@ -534,6 +550,13 @@ object CommandParser {
             Regex("""(?i)\bface\s+book\b""") to "facebook",
             Regex("""(?i)\btele\s+gram\b""") to "telegram",
             Regex("""(?i)\bspoti\s+fy\b""") to "spotify",
+            Regex("""(?i)\b(kaipakat|kaip\s+kat|kap\s+kat|kapkat|cap\s+cut|kep\s+kat|kepkat|cat\s+cut)\b""") to "capcut",
+            Regex("""(?i)\b(bijiema+i+e*|bijiemai|bijiyemai|b\s*g\s*m\s*i|bgm\s*i|beegmi|bji\s*mai)\b""") to "bgmi",
+            Regex("""(?i)\b(pub\s+g|pabji|pub\s+ji)\b""") to "pubg",
+            Regex("""(?i)\bfreefire\b""") to "free fire",
+            Regex("""(?i)\b(kine\s+master|kainmaster)\b""") to "kinemaster",
+            Regex("""(?i)\b(pix\s*art|pics\s+art)\b""") to "picsart",
+            Regex("""(?i)\b(nyu|niyu|nu)\b""") to "new",
             Regex("""(?i)\b(gogle|gugle|goggle)\b""") to "google",
             Regex("""(?i)\b(scrol|skrol|skroll)\b""") to "scroll",
             Regex("""(?i)\b(sarch|sarsh|serch|sharch|surch)\b""") to "search",
@@ -603,6 +626,14 @@ object CommandParser {
             "calc" -> "Calculator"
             "ps" -> "Play Store"
             "google" -> "Google"
+            "capcut", "kaipakat", "kaip kat", "kap kat", "kapkat" -> "CapCut"
+            "bgmi", "bijiemaiaee", "bijiemaee", "bijiemai" -> "BGMI"
+            "pubg" -> "PUBG"
+            "free fire" -> "Free Fire"
+            "vn" -> "VN"
+            "kinemaster" -> "KineMaster"
+            "snapseed" -> "Snapseed"
+            "picsart" -> "PicsArt"
             else -> name
         }
     }

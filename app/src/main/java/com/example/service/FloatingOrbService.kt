@@ -153,7 +153,7 @@ class FloatingOrbService : Service() {
                     override fun onDone(utteranceId: String?) {
                         isTtsSpeaking = false
                         lastSpokenAtMs = System.currentTimeMillis()
-                        if (shouldRearmAfterTts && handsFreeActive) scheduleVoiceRearm(850L, 0)
+                        if (shouldRearmAfterTts && handsFreeActive) scheduleVoiceRearm(1200L, 0)
                     }
                 })
             }
@@ -343,13 +343,15 @@ class FloatingOrbService : Service() {
         val prev = lastSpokenText
         if (prev.isBlank()) return false
         val age = System.currentTimeMillis() - lastSpokenAtMs
-        if (age > 14_000L && !isTtsSpeaking) return false
         if (isTtsSpeaking) return true
-        val hWords = heard.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.length >= 3 }.toSet()
-        val pWords = prev.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.length >= 3 }.toSet()
+        if (age > 14_000L) return false
+        val cleanHeard = heard.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+        val cleanPrev = prev.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+        val hWords = cleanHeard.split(Regex("""\s+""")).filter { it.length >= 2 }.toSet()
+        val pWords = cleanPrev.split(Regex("""\s+""")).filter { it.length >= 2 }.toSet()
         if (hWords.size < 2 || pWords.isEmpty()) return false
         val overlap = hWords.count { it in pWords }.toFloat() / hWords.size.toFloat()
-        return overlap >= 0.55f
+        return overlap >= 0.45f
     }
 
     private fun scheduleVoiceRearm(delayMs: Long, nextStreak: Int) {
@@ -740,12 +742,13 @@ class FloatingOrbService : Service() {
             val formatted = HindiSpeechFormatter.formatForTts(lastReply, s.voiceLanguage)
             lastSpokenText = "$lastReply $formatted"
             lastSpokenAtMs = System.currentTimeMillis()
+            isTtsSpeaking = true
             speakOut(lastReply, s.voiceLanguage, s.speechRate, true)
             if (allowAutoRearm) {
-                scheduleVoiceRearm(8_500L, 0)
+                scheduleVoiceRearm(9_000L, 0)
             }
         } else if (allowAutoRearm) {
-            scheduleVoiceRearm(850L, 0)
+            scheduleVoiceRearm(950L, 0)
         }
     }
 
@@ -754,11 +757,15 @@ class FloatingOrbService : Service() {
         try {
             val tts = textToSpeech ?: return
             val spoken = HindiSpeechFormatter.formatForTts(text, language)
+            isTtsSpeaking = true
+            lastSpokenAtMs = System.currentTimeMillis()
             VoiceManager.applyBestTtsVoice(tts, language)
             tts.setPitch(1.0f)
             tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
             tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_hud_${System.currentTimeMillis()}")
-        } catch (_: Exception) { }
+        } catch (_: Exception) {
+            isTtsSpeaking = false
+        }
     }
 
     private fun showTranscriptOverlay(userText: String, replyText: String, autoHideMs: Long?) {
@@ -956,8 +963,8 @@ class FloatingOrbService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = (resources.displayMetrics.heightPixels * 0.14f).toInt().coerceAtLeast((96 * density).toInt()) + (62 * density).toInt()
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = (118 * density).toInt()
         }
         runCatching {
             windowManager?.addView(card, params)

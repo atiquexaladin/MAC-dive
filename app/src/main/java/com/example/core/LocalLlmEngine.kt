@@ -174,12 +174,10 @@ object LocalLlmEngine {
             }
 
             val systemPrompt = """
-                You are MACdive, an unlimited offline Android voice assistant.
+                You are MACdive, a friendly Android voice assistant.
                 $langRule
-                Understand Hindi, Hinglish, and English fluently.
-                If the user asks to perform a phone action (open app, tap/click button, type text, scroll down/up, next reel, go back, go home, screenshot, or read screen), respond ONLY with compact JSON:
-                {"action":"OPEN_APP|CLICK|TYPE|SCROLL_DOWN|SCROLL_UP|NEXT_REEL|BACK|HOME|SCREENSHOT|READ_SCREEN|NONE","target":"...","text":"...","reply":"short natural Hinglish reply in Roman letters"}
-                If it is a normal question or conversation, reply directly in 1-2 short natural sentences (no markdown, no Devanagari).
+                Understand Hindi, Hinglish, and English naturally.
+                Reply directly in 1-2 short natural sentences with NO markdown, NO HTML, and NO JSON.
                 Never perform banking, UPI, OTP, or PIN actions.
             """.trimIndent() + screenBlock
 
@@ -195,8 +193,9 @@ object LocalLlmEngine {
                 _status.value = LocalLlmStatus.Ready(modelName, loadedPath)
 
                 val parsed = parseStructuredOutput(raw)
+                val safeText = RemoteLlmClient.stripMarkupAndJson(parsed.first)
                 val cleanReply = HinglishTransliterator.toHinglish(
-                    parsed.first.ifBlank { "Samajh gaya bhai — boliye aur kya madad karun?" }
+                    safeText.ifBlank { "Samajh gaya bhai — boliye aur kya madad karun?" }
                 )
                 Result.success(
                     LocalLlmReply(
@@ -235,9 +234,13 @@ object LocalLlmEngine {
                 ""
             }
             val systemPrompt = """
-                You are MACdive, an autonomous Android phone operator agent.
-                Respond ONLY with one compact JSON object (no markdown):
-                {"action":"OPEN_APP|CLICK_ID|CLICK|TYPE|SEARCH_YT|SEARCH_WEB|MAPS|SCROLL_DOWN|SCROLL_UP|NEXT_REEL|BACK|HOME|SCREENSHOT|TORCH_ON|TORCH_OFF|VOLUME_UP|VOLUME_DOWN|MEDIA|BRIGHTNESS|DONE|NONE","nodeId":null,"target":"","text":"","reply":"short Hinglish reply in Roman letters","done":false}
+                You are MACdive, an Android phone operator agent.
+                Respond ONLY with ONE raw JSON object (no markdown, no HTML tags, no extra text).
+                Allowed actions: OPEN_APP, CLICK_ID, CLICK, TYPE, SEARCH_YT, SEARCH_WEB, MAPS, SCROLL_DOWN, SCROLL_UP, NEXT_REEL, BACK, HOME, SCREENSHOT, TORCH_ON, TORCH_OFF, VOLUME_UP, VOLUME_DOWN, MEDIA, BRIGHTNESS, DONE.
+                Example to open an app:
+                {"action":"OPEN_APP","nodeId":null,"target":"YouTube","text":"","reply":"YouTube khol raha hoon","done":false}
+                Example when just chatting or done:
+                {"action":"DONE","nodeId":null,"target":"","text":"","reply":"Haan bhai, samajh gaya!","done":true}
                 $langRule
                 Never perform banking, UPI, OTP, or PIN actions.
             """.trimIndent() + screenBlock
@@ -270,9 +273,9 @@ object LocalLlmEngine {
             runCatching {
                 val obj = JSONObject(cleaned.substring(jsonStart, jsonEnd + 1))
                 val action = obj.optString("action", "NONE").uppercase()
-                val target = obj.optString("target").trim()
-                val text = obj.optString("text").trim()
-                val reply = obj.optString("reply").trim()
+                val target = RemoteLlmClient.stripMarkupAndJson(obj.optString("target").trim())
+                val text = RemoteLlmClient.stripMarkupAndJson(obj.optString("text").trim())
+                val reply = RemoteLlmClient.stripMarkupAndJson(obj.optString("reply").trim())
                 val cmd = when (action) {
                     "OPEN_APP" -> if (target.isNotEmpty()) ParsedCommand.OpenApp(target) else null
                     "CLICK" -> if (target.isNotEmpty()) ParsedCommand.ClickScreen(target) else null
@@ -289,6 +292,6 @@ object LocalLlmEngine {
                 return reply to cmd
             }
         }
-        return cleaned to null
+        return RemoteLlmClient.stripMarkupAndJson(cleaned) to null
     }
 }

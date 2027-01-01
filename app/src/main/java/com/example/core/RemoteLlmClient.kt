@@ -31,24 +31,34 @@ data class AgentDecision(
 object RemoteLlmClient {
 
     private const val CONNECT_TIMEOUT_MS = 10_000
-    private const val READ_TIMEOUT_MS = 22_000
+    private const val READ_TIMEOUT_MS = 25_000
+
+    private val VALID_ACTIONS = setOf(
+        "OPEN_APP", "CLICK_ID", "CLICK", "TYPE", "SEARCH_YT", "SEARCH_WEB", "MAPS",
+        "SCROLL_DOWN", "SCROLL_UP", "NEXT_REEL", "PREV_REEL",
+        "BACK", "HOME", "RECENTS", "SCREENSHOT", "NOTIFICATIONS", "LOCK",
+        "TORCH_ON", "TORCH_OFF", "VOLUME_UP", "VOLUME_DOWN", "RINGER",
+        "MEDIA", "BRIGHTNESS", "WAIT", "READ_SCREEN", "DONE", "NONE",
+    )
 
     fun isConfigured(settings: MacDiveSettings): Boolean {
         if (settings.llmProvider == LlmProviderPreset.LOCAL_ONLY) return false
         val baseUrl = effectiveBaseUrl(settings)
         val model = effectiveModel(settings)
         if (baseUrl.isBlank() || model.isBlank()) return false
-        if (settings.llmProvider.requiresApiKey && SecureKeyStore.decrypt(settings.encryptedApiKey).isBlank()) {
+        if (settings.llmProvider.requiresApiKey &&
+            SecureKeyStore.decrypt(settings.encryptedKeyFor(settings.llmProvider)).isBlank()
+        ) {
             return false
         }
         return true
     }
 
     fun effectiveBaseUrl(settings: MacDiveSettings): String =
-        settings.llmBaseUrl.trim().ifBlank { settings.llmProvider.defaultBaseUrl }.trimEnd('/')
+        settings.savedBaseUrlFor(settings.llmProvider).trim().ifBlank { settings.llmProvider.defaultBaseUrl }.trimEnd('/')
 
     fun effectiveModel(settings: MacDiveSettings): String =
-        settings.llmModelId.trim().ifBlank { settings.llmProvider.defaultModel }
+        settings.savedModelFor(settings.llmProvider).trim().ifBlank { settings.llmProvider.defaultModel }
 
     suspend fun testConnection(settings: MacDiveSettings): Result<String> = withContext(Dispatchers.IO) {
         if (settings.llmProvider == LlmProviderPreset.LOCAL_ONLY) {
@@ -56,11 +66,12 @@ object RemoteLlmClient {
         }
         val baseUrl = effectiveBaseUrl(settings)
         val model = effectiveModel(settings)
-        val apiKey = SecureKeyStore.decrypt(settings.encryptedApiKey)
+        val apiKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(settings.llmProvider))
         if (settings.llmProvider.requiresApiKey && apiKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Please enter your API key first."))
+            return@withContext Result.failure(IllegalStateException("Please enter your ${settings.llmProvider.label} API key first."))
         }
-        val res = postChatCompletion(
+        val res = postCompletion(
+            provider = settings.llmProvider,
             baseUrl = baseUrl,
             model = model,
             apiKey = apiKey,
@@ -82,12 +93,12 @@ object RemoteLlmClient {
     ): Result<AgentDecision> = withContext(Dispatchers.IO) {
         val baseUrl = effectiveBaseUrl(settings)
         val model = effectiveModel(settings)
-        val apiKey = SecureKeyStore.decrypt(settings.encryptedApiKey)
+        val apiKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(settings.llmProvider))
         if (baseUrl.isBlank() || model.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Remote provider not configured."))
+            return@withContext Result.failure(IllegalStateException("${settings.llmProvider.label} not configured."))
         }
         if (settings.llmProvider.requiresApiKey && apiKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("API key missing."))
+            return@withContext Result.failure(IllegalStateException("${settings.llmProvider.label} API key missing."))
         }
 
         val langRule = when (language) {
@@ -99,13 +110,17 @@ object RemoteLlmClient {
 
         val systemPrompt = """
             You are MACdive, an autonomous Android phone operator agent.
-            Given the user goal, current app, visible numbered UI elements, and past steps, output ONLY one compact JSON object with NO markdown:
-            {"action":"OPEN_APP|CLICK_ID|CLICK|TYPE|SEARCH_YT|SEARCH_WEB|MAPS|SCROLL_DOWN|SCROLL_UP|NEXT_REEL|PREV_REEL|BACK|HOME|RECENTS|SCREENSHOT|NOTIFICATIONS|LOCK|TORCH_ON|TORCH_OFF|VOLUME_UP|VOLUME_DOWN|RINGER|MEDIA|BRIGHTNESS|WAIT|DONE|NONE","nodeId":null,"target":"","text":"","reply":"short spoken feedback","done":false}
+            Respond ONLY with ONE raw JSON object (no markdown, no HTML tags, no extra text).
+            Allowed action names: OPEN_APP, CLICK_ID, CLICK, TYPE, SEARCH_YT, SEARCH_WEB, MAPS, SCROLL_DOWN, SCROLL_UP, NEXT_REEL, PREV_REEL, BACK, HOME, RECENTS, SCREENSHOT, NOTIFICATIONS, LOCK, TORCH_ON, TORCH_OFF, VOLUME_UP, VOLUME_DOWN, RINGER, MEDIA, BRIGHTNESS, READ_SCREEN, WAIT, DONE, NONE.
+            Example for opening an app:
+            {"action":"OPEN_APP","nodeId":null,"target":"YouTube","text":"","reply":"YouTube khol raha hoon","done":false}
+            Example for answering a normal question or finishing:
+            {"action":"DONE","nodeId":null,"target":"","text":"","reply":"Haan bhai, samajh gaya!","done":true}
             Rules:
             - Prefer CLICK_ID with the exact [n] integer from the screen list whenever a matching element is visible.
             - Use OPEN_APP if you need to launch another app first.
             - Use TYPE (with "text" and optional "nodeId" for the input box) to enter text; it auto-submits searches.
-            - If the goal is already achieved on screen or answered, set "action":"DONE","done":true and answer in "reply".
+            - If the user is just chatting or asking a question (not asking to tap/open/control the phone), ALWAYS use "action":"DONE","done":true and give a helpful, friendly answer in "reply".
             - Never automate banking, UPI, OTP, PIN, or payment transfers.
             - $langRule
         """.trimIndent()
@@ -118,17 +133,18 @@ object RemoteLlmClient {
             $historyBlock
 
             Current screen elements:
-            ${screenPrompt.ifBlank { "(Screen content unavailable — use OPEN_APP, SEARCH_YT, SEARCH_WEB, or ask DONE)" }}
+            ${screenPrompt.ifBlank { "(Screen content unavailable — use OPEN_APP, SEARCH_YT, SEARCH_WEB, or reply with DONE)" }}
         """.trimIndent()
 
-        val rawResult = postChatCompletion(
+        val rawResult = postCompletion(
+            provider = settings.llmProvider,
             baseUrl = baseUrl,
             model = model,
             apiKey = apiKey,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            maxTokens = 220,
-            temperature = 0.1,
+            maxTokens = 240,
+            temperature = 0.2,
         )
         rawResult.map { raw ->
             val dec = parseAgentDecision(raw)
@@ -144,24 +160,45 @@ object RemoteLlmClient {
     ): Result<String> = withContext(Dispatchers.IO) {
         val baseUrl = effectiveBaseUrl(settings)
         val model = effectiveModel(settings)
-        val apiKey = SecureKeyStore.decrypt(settings.encryptedApiKey)
+        val apiKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(settings.llmProvider))
+        if (settings.llmProvider.requiresApiKey && apiKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("${settings.llmProvider.label} API key missing."))
+        }
         val langRule = when (language) {
             VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
                 "Reply naturally and concisely in English."
             else ->
                 "ALWAYS reply in natural everyday Hinglish using ONLY Roman/English letters. NEVER use Devanagari script."
         }
-        val sys = "You are MACdive, a privacy-first Android assistant. $langRule Keep answers to 1-2 short spoken sentences with no markdown." +
+        val sys = "You are MACdive, a friendly, smart Android voice assistant. $langRule Keep answers to 1-3 short natural spoken sentences with no markdown or HTML." +
             if (screenPrompt.isNotBlank()) "\nVisible screen context:\n${screenPrompt.take(700)}" else ""
-        postChatCompletion(
+        postCompletion(
+            provider = settings.llmProvider,
             baseUrl = baseUrl,
             model = model,
             apiKey = apiKey,
             systemPrompt = sys,
             userPrompt = userText,
-            maxTokens = 180,
-            temperature = 0.4,
-        ).map { HinglishTransliterator.toHinglish(it) }
+            maxTokens = 200,
+            temperature = 0.5,
+        ).map { HinglishTransliterator.toHinglish(stripMarkupAndJson(it)) }
+    }
+
+    fun stripMarkupAndJson(raw: String): String {
+        var text = raw
+            .replace(Regex("""```(?:json|html)?\s*""", RegexOption.IGNORE_CASE), "")
+            .replace("```", "")
+            .replace(Regex("""<[^>]+>"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        // If it still looks like a raw JSON object leaked into plain text, never dump JSON to the user!
+        if (text.contains("\"action\"") && (text.startsWith("{") || text.contains("{\"action"))) {
+            return ""
+        }
+        if (text.contains("|CLICK_ID|") || text.contains("OPEN_APP|")) {
+            return ""
+        }
+        return text
     }
 
     fun parseAgentDecision(raw: String): AgentDecision {
@@ -174,27 +211,150 @@ object RemoteLlmClient {
         if (start >= 0 && end > start) {
             runCatching {
                 val obj = JSONObject(cleaned.substring(start, end + 1))
-                val action = obj.optString("action", "NONE").trim().uppercase()
-                val target = obj.optString("target", "").trim()
-                val text = obj.optString("text", "").trim()
+                val rawAction = obj.optString("action", "NONE").trim().uppercase()
+                val validAction = when {
+                    rawAction in VALID_ACTIONS -> rawAction
+                    rawAction.contains('|') || rawAction.length > 20 -> "DONE"
+                    else -> "NONE"
+                }
+                val rawTarget = obj.optString("target", "").trim()
+                val cleanTarget = stripMarkupAndJson(rawTarget).take(80)
+                val rawText = obj.optString("text", "").trim()
+                val cleanText = stripMarkupAndJson(rawText).take(240)
                 val nodeId = if (obj.has("nodeId") && !obj.isNull("nodeId")) {
                     obj.optInt("nodeId", -1).takeIf { it > 0 }
                 } else {
                     null
                 }
-                val reply = obj.optString("reply", "").trim()
-                val done = obj.optBoolean("done", false) || action == "DONE"
+                val rawReply = obj.optString("reply", "").trim()
+                val cleanReply = stripMarkupAndJson(rawReply)
+                val done = obj.optBoolean("done", false) || validAction == "DONE" || validAction == "NONE"
+
+                // Reject bogus action payloads containing HTML tags or pipe templates
+                val finalAction = if (
+                    (validAction == "OPEN_APP" || validAction == "CLICK") &&
+                    (cleanTarget.isBlank() || rawTarget.contains('<'))
+                ) {
+                    "DONE"
+                } else {
+                    validAction
+                }
                 return AgentDecision(
-                    action = action,
-                    target = target,
-                    text = text,
-                    nodeId = nodeId,
-                    reply = reply,
-                    isDone = done,
+                    action = finalAction,
+                    target = if (finalAction == "DONE") "" else cleanTarget,
+                    text = if (finalAction == "DONE") "" else cleanText,
+                    nodeId = if (finalAction == "DONE") null else nodeId,
+                    reply = cleanReply.ifBlank {
+                        if (finalAction == "DONE") "Samajh gaya — boliye aur kya help karun?" else ""
+                    },
+                    isDone = done || finalAction == "DONE",
                 )
             }
         }
-        return AgentDecision(action = "DONE", reply = cleaned, isDone = true)
+        val safePlain = stripMarkupAndJson(cleaned)
+        return AgentDecision(
+            action = "DONE",
+            reply = safePlain.ifBlank { "Is model ne sahi format mein jawab nahi diya — koi bada Talk model ya Online AI (Gemini / ChatGPT) try karein." },
+            isDone = true,
+        )
+    }
+
+    private fun postCompletion(
+        provider: LlmProviderPreset,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        temperature: Double,
+    ): Result<String> {
+        return if (provider == LlmProviderPreset.CLAUDE) {
+            postAnthropicMessages(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature)
+        } else {
+            postChatCompletion(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature)
+        }
+    }
+
+    private fun postAnthropicMessages(
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        temperature: Double,
+    ): Result<String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val endpoint = if (baseUrl.endsWith("/messages")) {
+                baseUrl
+            } else {
+                "$baseUrl/messages"
+            }
+            val url = URL(endpoint)
+            if (url.protocol != "https" && !isLocalLoopbackOrLan(url.host)) {
+                return Result.failure(IllegalArgumentException("Use HTTPS for remote endpoints."))
+            }
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("x-api-key", apiKey)
+                setRequestProperty("anthropic-version", "2023-06-01")
+            }
+
+            val messages = JSONArray()
+                .put(JSONObject().put("role", "user").put("content", userPrompt))
+
+            val body = JSONObject()
+                .put("model", model)
+                .put("max_tokens", maxTokens)
+                .put("temperature", temperature)
+                .put("system", systemPrompt)
+                .put("messages", messages)
+
+            conn.outputStream.use { os ->
+                os.write(body.toString().toByteArray(Charsets.UTF_8))
+                os.flush()
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = stream?.use { input ->
+                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+            }.orEmpty()
+
+            if (code !in 200..299) {
+                val errMsg = runCatching {
+                    JSONObject(responseText).optJSONObject("error")?.optString("message")
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP $code error"
+                return Result.failure(IllegalStateException(errMsg))
+            }
+
+            val json = JSONObject(responseText)
+            val contentArr = json.optJSONArray("content")
+            val text = buildString {
+                if (contentArr != null) {
+                    for (i in 0 until contentArr.length()) {
+                        val block = contentArr.optJSONObject(i) ?: continue
+                        if (block.optString("type") == "text") {
+                            append(block.optString("text"))
+                        }
+                    }
+                }
+            }.trim()
+            if (text.isBlank()) {
+                return Result.failure(IllegalStateException("Claude returned empty response."))
+            }
+            Result.success(text)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     private fun postChatCompletion(
