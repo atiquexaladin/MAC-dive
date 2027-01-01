@@ -177,7 +177,7 @@ class MacDiveAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Captures a compact, numbered interactive UI snapshot just like OpenDroid's Accessibility Vision Layer.
+     * Captures a compact, numbered interactive UI snapshot for screen automation.
      * Each element gets a stable [id] for the current turn so an agent/LLM can accurately click or type into it.
      */
     fun captureScreenSnapshot(maxElements: Int = 42): ScreenSnapshot {
@@ -395,7 +395,7 @@ class MacDiveAccessibilityService : AccessibilityService() {
             ?: allNodes.firstOrNull { it.isVisibleToUser && it.isEditable }
 
         if (target == null) {
-            // Smart OpenDroid fallback: tap Search button/icon first if user wants to type a search
+            // Smart fallback: tap Search button/icon first if user wants to type a search
             val (clickedSearch, _) = clickByQueryResult("search")
             if (clickedSearch) {
                 mainHandler.postDelayed({

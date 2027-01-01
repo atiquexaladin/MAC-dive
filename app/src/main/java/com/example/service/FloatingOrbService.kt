@@ -373,7 +373,7 @@ class FloatingOrbService : Service() {
                 lastReply = "Tasks schedule karne ke liye MACdive app kholo."
             }
             else -> {
-                // Full OpenDroid Observe -> Decide -> Act -> Verify loop (also handles fast deterministic rules!)
+                // Autonomous Observe -> Decide -> Act -> Verify loop (also handles fast deterministic rules!)
                 updateHud("Working…", isListening = false, isBlocked = false)
                 val outcome = AutonomousAgent.runGoal(
                     goal = rawText,

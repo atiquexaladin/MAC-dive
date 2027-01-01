@@ -287,7 +287,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(Icons.Rounded.Hub, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(18.dp))
-                            Text("AI Agent Provider (OpenDroid Mode)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            Text("AI Agent Provider", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                         }
                         Text(
                             "Keep On-Device (default, 0 keys) or connect your own Gemini, OpenAI, Groq, DeepSeek, OpenRouter, or local Ollama endpoint. Keys are encrypted via Android Keystore.",

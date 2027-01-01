@@ -40,7 +40,7 @@ data class AgentOutcome(
 )
 
 /**
- * OpenDroid-style Autonomous Observe -> Decide -> Act -> Verify Agent Engine.
+ * Autonomous Observe -> Decide -> Act -> Verify Agent Engine for MACdive.
  *
  * Works seamlessly across three tiers:
  * 1. Zero-lag deterministic Hinglish/Hindi/English rules (0 ms, 100% offline)
@@ -129,7 +129,7 @@ object AutonomousAgent {
             return AgentOutcome(reply = conv, actionLabel = settings.activeEngine.shortLabel.uppercase(Locale.ROOT))
         }
 
-        // 5. Full OpenDroid Observe -> Decide -> Act -> Verify loop using Remote LLM or Local GGUF!
+        // 5. Autonomous Observe -> Decide -> Act -> Verify loop using Remote LLM or Local GGUF!
         val hasRemote = RemoteLlmClient.isConfigured(settings)
         val hasLocal = LocalLlmEngine.isReady
         if (hasRemote || hasLocal) {

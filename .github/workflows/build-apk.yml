@@ -97,7 +97,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: MACdive Latest APK (OpenDroid Agent Upgrade)
+          name: MACdive Latest APK
           make_latest: 'true'
           body: |
             Download `MACdive.apk` directly on your Android phone and install it.

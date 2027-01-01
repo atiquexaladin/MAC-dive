@@ -23,7 +23,7 @@ data class AgentDecision(
 
 /**
  * Lightweight, zero-dependency OpenAI-compatible LLM gateway supporting OpenAI, Gemini,
- * Groq, DeepSeek, OpenRouter, and local Ollama endpoints (OpenDroid-style provider flexibility).
+ * Groq, DeepSeek, OpenRouter, and local Ollama endpoints.
  *
  * Strictly uses user-supplied credentials encrypted in Android Keystore.
  * No API keys are hardcoded anywhere in the app.
