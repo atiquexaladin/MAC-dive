@@ -97,7 +97,9 @@ object MemoryAndHabitEngine {
     }
 
     fun rememberFact(rawText: String, category: String = "FACT"): MemoryEntry? {
-        val clean = PrivacyRedactor.redact(rawText.trim()).take(280)
+        val trimmed = rawText.trim()
+        if (PrivacyRedactor.isPureSecretStatement(trimmed)) return null
+        val clean = PrivacyRedactor.redact(trimmed).take(280)
         if (clean.length < 3) return null
         val entry = MemoryEntry(text = clean, category = category)
         synchronized(this) {
@@ -109,6 +111,33 @@ object MemoryAndHabitEngine {
         return entry
     }
 
+    fun updateFact(id: String, newText: String, category: String? = null): MemoryEntry? {
+        val trimmed = newText.trim()
+        if (PrivacyRedactor.isPureSecretStatement(trimmed)) return null
+        val clean = PrivacyRedactor.redact(trimmed).take(280)
+        if (clean.length < 3) return null
+        var updatedEntry: MemoryEntry? = null
+        synchronized(this) {
+            val updated = _memories.value.map { entry ->
+                if (entry.id == id) {
+                    val next = entry.copy(
+                        text = clean,
+                        category = category ?: entry.category,
+                    )
+                    updatedEntry = next
+                    next
+                } else {
+                    entry
+                }
+            }
+            if (updatedEntry != null) {
+                _memories.value = updated
+                saveFactsLocked(updated)
+            }
+        }
+        return updatedEntry
+    }
+
     fun deleteFact(id: String) {
         synchronized(this) {
             val updated = _memories.value.filterNot { it.id == id }
@@ -117,22 +146,27 @@ object MemoryAndHabitEngine {
         }
     }
 
+    fun findRelevant(query: String, limit: Int = 5): List<MemoryEntry> {
+        val all = _memories.value
+        if (all.isEmpty()) return emptyList()
+        val qWords = query.lowercase(Locale.ROOT)
+            .split(Regex("""[^\p{L}\p{N}]+"""))
+            .filter { it.length >= 3 }
+            .toSet()
+        return all.sortedByDescending { entry ->
+            val eLow = entry.text.lowercase(Locale.ROOT)
+            val overlap = qWords.count { it in eLow }
+            overlap * 10L + (entry.createdAtMs / 10_000_000L)
+        }.take(limit)
+    }
+
     /**
      * Returns compact memory context injected into the AI system prompt so MACdive
      * genuinely remembers user facts, preferences, and saved screen notes across restarts.
      */
     fun buildPromptContext(query: String, maxEntries: Int = 8): String {
-        val all = _memories.value
-        if (all.isEmpty()) return ""
-        val qWords = query.lowercase(Locale.ROOT)
-            .split(Regex("""\s+"""))
-            .filter { it.length >= 3 }
-            .toSet()
-        val ranked = all.sortedByDescending { entry ->
-            val eLow = entry.text.lowercase(Locale.ROOT)
-            val overlap = qWords.count { it in eLow }
-            overlap * 10L + (entry.createdAtMs / 10_000_000L)
-        }.take(maxEntries)
+        val ranked = findRelevant(query, maxEntries)
+        if (ranked.isEmpty()) return ""
         return ranked.joinToString("\n") { "- [${it.category}] ${it.text}" }
     }
 

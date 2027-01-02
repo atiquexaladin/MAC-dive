@@ -135,12 +135,22 @@ object AutonomousAgent {
         speechConfidence: Float = 1.0f,
         onStepProgress: (AgentStepItem) -> Unit = {},
     ): AgentOutcome {
-        val rawTrimmed = HinglishTransliterator.toHinglish(goal.trim())
+        val replyLang = LanguageDetector.detect(goal, settings.voiceLanguage)
+        val rawTrimmed = if (replyLang == ReplyLanguage.HINDI_DEVANAGARI) {
+            goal.trim()
+        } else {
+            HinglishTransliterator.toHinglish(goal.trim())
+        }
         // Instant cancellation check BEFORE starting a new task!
         if (HinglishIntentEngine.isImmediateCancel(rawTrimmed)) {
             cancel()
+            val stopReply = when (replyLang) {
+                ReplyLanguage.HINDI_DEVANAGARI -> "ठीक है, रुक गया हूँ।"
+                ReplyLanguage.ENGLISH -> "Okay, stopped."
+                ReplyLanguage.HINGLISH -> "Theek hai bhai, ruk gaya hoon."
+            }
             return AgentOutcome(
-                reply = "Theek hai bhai, ruk gaya hoon.",
+                reply = stopReply,
                 actionLabel = "STOP",
                 taskState = AgentTaskState.CANCELLED,
             )
@@ -163,7 +173,11 @@ object AutonomousAgent {
             bankingGuardEnabled = settings.bankingGuardEnabled,
             speechConfidence = speechConfidence,
         )
-        val trimmed = intent.normalizedText.ifBlank { rawTrimmed }
+        val trimmed = if (replyLang == ReplyLanguage.HINDI_DEVANAGARI) {
+            goal.trim().ifBlank { intent.normalizedText }
+        } else {
+            intent.normalizedText.ifBlank { rawTrimmed }
+        }
         val brain = activeBrainLabel(settings)
 
         // 1. Global safety check BEFORE planning anything
@@ -264,10 +278,19 @@ object AutonomousAgent {
         if (chainedSteps.size >= 2) {
             CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
             return try {
-                runChainedPlan(chainedSteps, trimmed, settings, deviceController, brain, onStepProgress)
+                val res = runChainedPlan(chainedSteps, trimmed, settings, deviceController, brain, onStepProgress)
+                context.recordTurn(trimmed, res.reply, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+                res
             } finally {
                 CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
             }
+        }
+
+        // 2b. Resolve short conversational follow-ups ("Aur storage?", "Iska matlab simple language mein samjha", "Nahi, mera matlab doosra wala tha")
+        resolveFollowUpIntent(trimmed, replyLang, deviceController)?.let { outcome ->
+            context.recordTurn(trimmed, outcome.reply, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+            stateMachine.transitionTo(outcome.taskState, "Follow-up resolved")
+            return outcome
         }
 
         // 3. Single direct deterministic command? Execute instantaneously (0 ms latency).
@@ -275,33 +298,40 @@ object AutonomousAgent {
         if (directParsed !is ParsedCommand.Unknown) {
             CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
             return try {
-                executeParsedCommand(directParsed, settings, deviceController)
+                val outcome = executeParsedCommand(directParsed, settings, deviceController, replyLang)
+                context.recordTurn(trimmed, outcome.reply, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+                outcome
             } finally {
                 delay(450L)
                 CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
             }
         }
 
-        // 4. Route conversation, questions, jokes, advice, writing & follow-ups directly to the
-        //    REAL active AI (Gemini/ChatGPT/Claude/Grok/etc. or Local GGUF) with multi-turn memory!
-        //    Only fall back to hardcoded HinglishAssistantBrain canned strings when NO AI is connected.
+        // 3b. Built-in Memory, Screen Note, Calendar Event & Morning Briefing commands
+        handleMemoryAndRoutineCommands(trimmed, deviceController)?.let { outcome ->
+            context.recordTurn(trimmed, outcome.reply, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+            return outcome
+        }
+
+        // 4. Hybrid AI Conversation Engine:
+        //    Remote Cloud AI -> automatic fallback to Local GGUF -> smart HinglishAssistantBrain (tech Q&A, math, units, simplification)
         val hasRemote = RemoteLlmClient.isConfigured(settings)
         val hasLocal = hasAnyLocalModel(settings)
         val casual = isCasualChat(trimmed)
+        var cloudFailureReason: String? = null
 
         if (casual && !hasRemote && !hasLocal) {
             val conv = HinglishAssistantBrain.respondConversational(
                 raw = trimmed,
                 engine = settings.activeEngine,
                 batteryPercent = deviceController.snapshot.value.batteryPercent,
+                replyLang = replyLang,
             )
             if (conv != null) {
+                context.recordTurn(trimmed, conv, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
                 return AgentOutcome(reply = conv, actionLabel = settings.activeEngine.shortLabel.uppercase(Locale.ROOT))
             }
         }
-
-        // 3b. Built-in Memory, Screen Note, Calendar Event & Morning Briefing commands
-        handleMemoryAndRoutineCommands(trimmed, deviceController)?.let { return it }
 
         if (casual && hasRemote) {
             val screen = deviceController.captureScreenPrompt(20)
@@ -311,20 +341,13 @@ object AutonomousAgent {
                 screenPrompt = screen,
                 language = settings.voiceLanguage,
             )
-            return res.fold(
-                onSuccess = { (replyText, usedLabel) ->
-                    val clean = replyText.ifBlank {
-                        "Model se empty jawab aaya — ek baar model ID/settings check karein ya dobara poochein."
-                    }
-                    AgentOutcome(reply = clean, actionLabel = usedLabel.uppercase(Locale.ROOT))
-                },
-                onFailure = { err ->
-                    AgentOutcome(
-                        reply = "${settings.llmProvider.label} error: ${err.localizedMessage ?: "API call failed"}",
-                        actionLabel = "ERROR",
-                    )
-                },
-            )
+            val remoteSuccess = res.getOrNull()
+            if (remoteSuccess != null && remoteSuccess.first.isNotBlank()) {
+                val (replyText, usedLabel) = remoteSuccess
+                context.recordTurn(trimmed, replyText, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+                return AgentOutcome(reply = replyText, actionLabel = usedLabel.uppercase(Locale.ROOT))
+            }
+            cloudFailureReason = res.exceptionOrNull()?.localizedMessage ?: "empty response"
         }
 
         if (casual && hasLocal) {
@@ -333,29 +356,36 @@ object AutonomousAgent {
                 preferredPath = talkPath,
                 fallbackPath = settings.actionLocalModelPath.ifBlank { settings.activeLocalModelPath },
             )
-            if (!loaded) {
-                return AgentOutcome(
-                    reply = "Talk model load nahi hua — Models tab se Qwen2.5 1.5B download/select karein ya Settings mein Gemini / ChatGPT API key lagayein.",
-                    actionLabel = "TIP",
+            if (loaded) {
+                val llmRes = LocalLlmEngine.generateHinglishReply(
+                    userText = trimmed,
+                    screenContext = deviceController.captureScreenPrompt(16).takeIf { it.isNotBlank() },
+                    language = settings.voiceLanguage,
                 )
+                llmRes.getOrNull()?.let { aiReply ->
+                    if (aiReply.text.isNotBlank()) {
+                        val tok = if (aiReply.tokensPerSecond > 0f) "TALK • %.1f tok/s".format(aiReply.tokensPerSecond) else "TALK GGUF"
+                        val tag = if (cloudFailureReason != null) "FALLBACK • $tok" else tok
+                        context.recordTurn(trimmed, aiReply.text, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+                        return AgentOutcome(reply = aiReply.text, actionLabel = tag)
+                    }
+                }
             }
-            val llmRes = LocalLlmEngine.generateHinglishReply(
-                userText = trimmed,
-                screenContext = deviceController.captureScreenPrompt(16).takeIf { it.isNotBlank() },
-                language = settings.voiceLanguage,
-            )
-            return llmRes.fold(
-                onSuccess = { aiReply ->
-                    val tok = if (aiReply.tokensPerSecond > 0f) "TALK • %.1f tok/s".format(aiReply.tokensPerSecond) else "TALK GGUF"
-                    AgentOutcome(reply = aiReply.text, actionLabel = tok)
-                },
-                onFailure = { err ->
-                    AgentOutcome(
-                        reply = "Talk model error: ${err.localizedMessage ?: "failed"}",
-                        actionLabel = "ERROR",
-                    )
-                },
-            )
+        }
+
+        // If cloud/local failed or were unavailable for a conversational query, try offline knowledge brain before generic fallback
+        if (casual) {
+            HinglishAssistantBrain.respondConversational(
+                raw = trimmed,
+                engine = settings.activeEngine,
+                batteryPercent = deviceController.snapshot.value.batteryPercent,
+                replyLang = replyLang,
+            )?.let { conv ->
+                val replyText = if (cloudFailureReason != null) conv else conv
+                context.recordTurn(trimmed, replyText, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+                val label = if (cloudFailureReason != null) "OFFLINE" else settings.activeEngine.shortLabel.uppercase(Locale.ROOT)
+                return AgentOutcome(reply = replyText, actionLabel = label)
+            }
         }
 
         // 6. Autonomous Observe -> Decide -> Act -> Verify loop respecting selected Action Mode
@@ -365,10 +395,10 @@ object AutonomousAgent {
             settings.actionMode == com.example.data.local.ActionModePreset.CLOUD_ONLY -> hasRemote
             else -> hasRemote
         }
-        if (useRemoteForAction || hasLocal) {
+        if ((useRemoteForAction || hasLocal) && !casual) {
             CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
             return try {
-                runLlmAgentLoop(
+                val res = runLlmAgentLoop(
                     goal = trimmed,
                     settings = settings,
                     deviceController = deviceController,
@@ -376,19 +406,97 @@ object AutonomousAgent {
                     brainLabel = if (useRemoteForAction) brain else "Action GGUF",
                     onStepProgress = onStepProgress,
                 )
+                context.recordTurn(trimmed, res.reply, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+                res
             } finally {
                 CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
             }
         }
 
-        // 7. Helpful fallback when no LLM is connected/loaded (always Hinglish Roman script!)
+        // 7. Honest, language-matched, non-repetitive offline fallback
         stateMachine.transitionTo(AgentTaskState.WAITING_FOR_USER, "No matching intent/LLM")
-        val fallback = if (HindiSpeechFormatter.isHindiVoice(settings.voiceLanguage)) {
-            "Samajh nahi aaya bhai — \"YouTube kholo\", \"songs search karo\", ya Settings mein Gemini / ChatGPT API key add karein."
-        } else {
-            "Didn't catch that — try \"open YouTube\", add a Gemini / ChatGPT key in Settings, or load a local model."
+        val fallback = HinglishAssistantBrain.buildOfflineFallback(
+            raw = trimmed,
+            replyLang = replyLang,
+            hasCloudKey = hasRemote,
+            hasLocalModel = hasLocal,
+            cloudError = cloudFailureReason,
+        )
+        context.recordTurn(trimmed, fallback, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+        return AgentOutcome(reply = fallback, actionLabel = if (cloudFailureReason != null) "OFFLINE" else "TIP", taskState = AgentTaskState.WAITING_FOR_USER)
+    }
+
+    private fun resolveFollowUpIntent(
+        trimmed: String,
+        replyLang: ReplyLanguage,
+        deviceController: DeviceController,
+    ): AgentOutcome? {
+        val lower = trimmed.lowercase(Locale.ROOT).trim().trimEnd('?', '.', '!')
+
+        // "Aur storage?" / "Aur RAM?" / "Aur battery?"
+        if (Regex("""^(?:aur|and|phir|fir|और)\s+(?:storage|स्टोरेज|space|जगह)(?:\s+kitni|\s+kitna|\s+batao|\s+hai|\s+कितनी)?$""").matches(lower)) {
+            return AgentOutcome(deviceController.getStorageReport(replyLang), actionLabel = "STORAGE")
         }
-        return AgentOutcome(reply = fallback, actionLabel = "TIP", taskState = AgentTaskState.WAITING_FOR_USER)
+        if (Regex("""^(?:aur|and|phir|fir|और)\s+(?:ram|रैम|memory)(?:\s+kitni|\s+kitna|\s+batao|\s+hai|\s+कितनी)?$""").matches(lower)) {
+            return AgentOutcome(deviceController.getRamReport(replyLang), actionLabel = "RAM")
+        }
+        if (Regex("""^(?:aur|and|phir|fir|और)\s+(?:battery|बैटरी)(?:\s+kitni|\s+percent|\s+hai|\s+कितनी)?$""").matches(lower)) {
+            deviceController.refreshSnapshot()
+            val snap = deviceController.snapshot.value
+            val msg = when (replyLang) {
+                ReplyLanguage.HINDI_DEVANAGARI -> "बैटरी अभी ${snap.batteryPercent}% है${if (snap.isCharging) " और चार्ज हो रही है" else ""}।"
+                ReplyLanguage.ENGLISH -> "Battery is at ${snap.batteryPercent}%${if (snap.isCharging) " (charging)" else ""}."
+                ReplyLanguage.HINGLISH -> "Battery abhi ${snap.batteryPercent}% hai${if (snap.isCharging) " aur charge ho rahi hai" else ""}."
+            }
+            return AgentOutcome(msg, actionLabel = "SYSTEM")
+        }
+
+        // "Iska matlab simple language mein samjha" / "Aur simple batao" / "Explain simply"
+        val simplifyHints = listOf(
+            "simple language", "aasaan bhasha", "asan bhasha", "aur simple", "explain simply",
+            "easy words", "iska matlab", "आसान भाषा", "सरल भाषा", "सिंपल भाषा", "मतलब समझा",
+        )
+        if (simplifyHints.any { lower.contains(it) }) {
+            val snap = context.current()
+            val simplified = HinglishAssistantBrain.simplifyLastReply(
+                lastTopic = snap.lastTopic,
+                lastReply = snap.lastAssistantReply,
+                replyLang = replyLang,
+            )
+            if (simplified != null) {
+                return AgentOutcome(simplified, actionLabel = "EXPLAIN")
+            }
+        }
+
+        // "Nahi, mera matlab doosra wala tha" / "second one" / "pehla wala"
+        val ordinalMatch = when {
+            lower.contains("doosra") || lower.contains("dusra") || lower.contains("second") || lower.contains("दूसरा") -> 1
+            lower.contains("teesra") || lower.contains("tisra") || lower.contains("third") || lower.contains("तीसरा") -> 2
+            lower.contains("pehla") || lower.contains("pahla") || lower.contains("first") || lower.contains("पहला") -> 0
+            else -> null
+        }
+        val isCorrection = lower.contains("nahi") || lower.contains("nhi") || lower.contains("matlab") ||
+            lower.contains("no ") || lower.contains("meant") || lower.contains("wala") || lower.contains("वाला") ||
+            lower.contains("one")
+        if (ordinalMatch != null && isCorrection) {
+            val chosen = context.resolveOrdinalOption(ordinalMatch)
+            if (chosen != null) {
+                val msg = when (replyLang) {
+                    ReplyLanguage.HINDI_DEVANAGARI -> "समझ गया, आपने \"$chosen\" चुना है।"
+                    ReplyLanguage.ENGLISH -> "Got it, switching to \"$chosen\"."
+                    ReplyLanguage.HINGLISH -> "Samajh gaya bhai, \"$chosen\" par switch kar raha hoon."
+                }
+                return AgentOutcome(msg, actionLabel = "CONTEXT")
+            }
+            val ask = when (replyLang) {
+                ReplyLanguage.HINDI_DEVANAGARI -> "समझ गया — अभी पिछली कोई सूची नहीं है। कृपया नाम या विकल्प स्पष्ट बताइए।"
+                ReplyLanguage.ENGLISH -> "Got it — I don't have a previous option list saved. Which one did you mean?"
+                ReplyLanguage.HINGLISH -> "Samajh gaya — abhi koi pichhli options list nahi hai. Naam ya option thoda clear bolo."
+            }
+            return AgentOutcome(ask, actionLabel = "CLARIFY", taskState = AgentTaskState.WAITING_FOR_USER)
+        }
+
+        return null
     }
 
     /**
@@ -519,6 +627,8 @@ object AutonomousAgent {
             IntentType.CONVERSATION -> {
                 if (intent.normalizedText.lowercase(Locale.ROOT) in setOf("reset", "context reset", "nayi baat", "bhool jao", "start fresh")) {
                     RemoteLlmClient.clearChatHistory()
+                    LocalLlmEngine.clearHistory()
+                    context.reset()
                 }
                 stateMachine.transitionTo(AgentTaskState.COMPLETED, "Context reply")
                 AgentOutcome(intent.messageContent, actionLabel = "CONTEXT")
@@ -798,6 +908,7 @@ object AutonomousAgent {
         parsed: ParsedCommand,
         s: MacDiveSettings,
         deviceController: DeviceController,
+        replyLang: ReplyLanguage = ReplyLanguage.HINGLISH,
     ): AgentOutcome {
         var blocked = false
         var label = "AGENT"
@@ -808,16 +919,30 @@ object AutonomousAgent {
                 label = "SYSTEM"
                 deviceController.refreshSnapshot()
                 val snap = deviceController.snapshot.value
-                if (s.activeEngine == ParserEngine.LOCAL_FAST) {
-                    "Battery ${snap.batteryPercent}%${if (snap.isCharging) " (Charging)" else ""}."
-                } else {
-                    "Battery abhi ${snap.batteryPercent}%${if (snap.isCharging) " aur charge ho rahi hai" else ""}."
+                when {
+                    s.activeEngine == ParserEngine.LOCAL_FAST ->
+                        "Battery ${snap.batteryPercent}%${if (snap.isCharging) " (Charging)" else ""}."
+                    replyLang == ReplyLanguage.HINDI_DEVANAGARI ->
+                        "बैटरी अभी ${snap.batteryPercent}% है${if (snap.isCharging) " और चार्ज हो रही है" else ""}।"
+                    replyLang == ReplyLanguage.ENGLISH ->
+                        "Battery is at ${snap.batteryPercent}%${if (snap.isCharging) " (charging)" else ""}."
+                    else ->
+                        "Battery abhi ${snap.batteryPercent}%${if (snap.isCharging) " aur charge ho rahi hai" else ""}."
                 }
             }
+            is ParsedCommand.RamStatus -> { label = "RAM"; deviceController.getRamReport(replyLang) }
+            is ParsedCommand.StorageStatus -> { label = "STORAGE"; deviceController.getStorageReport(replyLang) }
+            is ParsedCommand.DeviceInfo -> { label = "DEVICE"; deviceController.getDeviceInfoReport(replyLang) }
+            is ParsedCommand.RecentDownloads -> { label = "FILES"; deviceController.openRecentDownloads(parsed.query, replyLang) }
             is ParsedCommand.TimeAndDate -> {
                 label = "CLOCK"
                 val fmt = SimpleDateFormat("hh:mm a, EEEE, dd MMM", Locale.getDefault())
-                if (s.activeEngine == ParserEngine.LOCAL_FAST) fmt.format(Date()) else "Abhi ${fmt.format(Date())} ho rahe hain."
+                when {
+                    s.activeEngine == ParserEngine.LOCAL_FAST -> fmt.format(Date())
+                    replyLang == ReplyLanguage.HINDI_DEVANAGARI -> "अभी ${fmt.format(Date())} हो रहे हैं।"
+                    replyLang == ReplyLanguage.ENGLISH -> "It is ${fmt.format(Date())}."
+                    else -> "Abhi ${fmt.format(Date())} ho rahe hain."
+                }
             }
             is ParsedCommand.OpenSettings -> { label = "SETTINGS"; deviceController.openSettingsScreen(parsed.target) }
             is ParsedCommand.RingerMode -> { label = "AUDIO"; deviceController.setRingerMode(parsed.mode).getOrElse { "Could not change ringer mode." } }
@@ -850,7 +975,12 @@ object AutonomousAgent {
             is ParsedCommand.ScheduleTask -> { label = "TASK"; "Open Tasks tab to manage scheduled tasks." }
             is ParsedCommand.Unknown -> parsed.raw
         }
-        return AgentOutcome(reply = HinglishTransliterator.toHinglish(reply), blocked = blocked, actionLabel = label)
+        val finalReply = if (replyLang == ReplyLanguage.HINGLISH) {
+            HinglishTransliterator.toHinglish(reply)
+        } else {
+            reply
+        }
+        return AgentOutcome(reply = finalReply, blocked = blocked, actionLabel = label)
     }
 
     private fun formatDecisionTitle(d: AgentDecision): String = when (d.action.uppercase(Locale.ROOT)) {
@@ -939,6 +1069,13 @@ object AutonomousAgent {
         rememberRegex.find(trimmed.trim())?.let { match ->
             val rawFact = match.groupValues[1].trim().trimEnd('.', '!')
             if (rawFact.length >= 3) {
+                if (PrivacyRedactor.isPureSecretStatement(rawFact)) {
+                    return AgentOutcome(
+                        reply = "Security ke liye passwords, OTPs ya PINs main memory mein save nahi karta.",
+                        blocked = true,
+                        actionLabel = "GUARD",
+                    )
+                }
                 val saved = MemoryAndHabitEngine.rememberFact(rawFact, category = "FACT")
                 val reply = if (saved != null) {
                     "Yaad rakh liya: \"${saved.text}\""

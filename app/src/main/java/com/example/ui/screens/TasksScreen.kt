@@ -24,12 +24,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,6 +87,7 @@ fun TasksScreen(
     onDeleteTask: (ScheduledTaskEntity) -> Unit,
     onRunTaskNow: (ScheduledTaskEntity) -> Unit,
     onAddMemory: (String) -> Unit = {},
+    onEditMemory: (String, String) -> Unit = { _, _ -> },
     onDeleteMemory: (String) -> Unit = {},
     onClearMemories: () -> Unit = {},
     onRunRoutine: (LearnedRoutine) -> Unit = {},
@@ -93,6 +96,54 @@ fun TasksScreen(
 ) {
     var showCreateSheet by remember { mutableStateOf(false) }
     var memoryInput by remember { mutableStateOf("") }
+    var editingMemory by remember { mutableStateOf<MemoryEntry?>(null) }
+    var editMemoryText by remember { mutableStateOf("") }
+
+    editingMemory?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingMemory = null },
+            containerColor = SurfaceCard,
+            title = { Text("Edit Memory", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = editMemoryText,
+                    onValueChange = { editMemoryText = it },
+                    label = { Text("Memory text") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CyanPrimary,
+                        unfocusedBorderColor = BorderSubtle,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_memory_input_field"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = editMemoryText.trim()
+                        if (trimmed.length >= 3) {
+                            onEditMemory(target.id, trimmed)
+                            editingMemory = null
+                        }
+                    },
+                    modifier = Modifier.testTag("save_edit_memory_button"),
+                ) {
+                    Text("Save", color = CyanBright)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { editingMemory = null },
+                    modifier = Modifier.testTag("cancel_edit_memory_button"),
+                ) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            },
+        )
+    }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -368,6 +419,20 @@ fun TasksScreen(
                                                     text = entry.text,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = TextPrimary,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    editingMemory = entry
+                                                    editMemoryText = entry.text
+                                                },
+                                                modifier = Modifier.testTag("edit_memory_${entry.id}"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Edit,
+                                                    contentDescription = "Edit memory",
+                                                    tint = CyanBright.copy(alpha = 0.85f),
+                                                    modifier = Modifier.size(19.dp),
                                                 )
                                             }
                                             IconButton(

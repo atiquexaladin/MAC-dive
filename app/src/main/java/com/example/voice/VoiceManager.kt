@@ -50,6 +50,8 @@ data class VoiceUiState(
     val rmsNormalized: Float = 0f,
     val partialText: String = "",
     val lastHeardText: String = "",
+    val lastRawTranscript: String = "",
+    val lastConfidence: Float = 1.0f,
     val lastError: String? = null,
     val needsSystemDialogFallback: Boolean = false,
     val isTranscribing: Boolean = false,
@@ -165,7 +167,7 @@ class VoiceManager(
 
     fun onSystemDialogResult(text: String?) {
         val raw = text?.trim().orEmpty()
-        val clean = if (activeLanguage == VoiceLanguage.AUTO_HINGLISH || activeLanguage == VoiceLanguage.HINDI) {
+        val clean = if (activeLanguage == VoiceLanguage.AUTO_HINGLISH) {
             HinglishTransliterator.toHinglish(raw)
         } else raw
         _state.value = _state.value.copy(
@@ -174,12 +176,14 @@ class VoiceManager(
             rmsNormalized = 0f,
             partialText = "",
         )
-        if (clean.isEmpty()) {
+        if (clean.isEmpty() || com.example.core.CommandParser.isLikelyNoise(raw)) {
             return
         }
         consecutiveImmediateErrors = 0
         _state.value = _state.value.copy(
             lastHeardText = clean,
+            lastRawTranscript = raw,
+            lastConfidence = 0.92f,
             lastError = null,
         )
         onFinalTranscript(clean)
@@ -300,7 +304,7 @@ class VoiceManager(
 
             result.fold(
                 onSuccess = { tr ->
-                    val clean = if (language == VoiceLanguage.AUTO_HINGLISH || language == VoiceLanguage.HINDI) {
+                    val clean = if (language == VoiceLanguage.AUTO_HINGLISH) {
                         HinglishTransliterator.toHinglish(tr.text)
                     } else {
                         tr.text
@@ -309,10 +313,12 @@ class VoiceManager(
                         isTranscribing = false,
                         partialText = "",
                         lastHeardText = clean,
+                        lastRawTranscript = tr.text,
+                        lastConfidence = 0.95f,
                         lastSttMs = tr.latencyMs,
                         lastError = null,
                     )
-                    if (clean.isNotBlank() && !isSelfEcho(clean)) {
+                    if (clean.isNotBlank() && !com.example.core.CommandParser.isLikelyNoise(tr.text) && !isSelfEcho(clean)) {
                         onFinalTranscript(clean)
                     } else if (handsFreeSession && continuousEnabled) {
                         scheduleResume(600L)
@@ -578,13 +584,16 @@ class VoiceManager(
                     if (expectedGen != sessionGen) return
                     consecutiveImmediateErrors = 0
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
                     val rawBest = matches?.firstOrNull()?.trim().orEmpty()
-                    val best = if (activeLanguage == VoiceLanguage.AUTO_HINGLISH || activeLanguage == VoiceLanguage.HINDI) {
+                    val bestScore = scores?.firstOrNull()?.takeIf { it > 0f } ?: 0.85f
+                    // Preserve original Devanagari when user explicitly chose Hindi so replies stay in natural Hindi.
+                    val best = if (activeLanguage == VoiceLanguage.AUTO_HINGLISH) {
                         HinglishTransliterator.toHinglish(rawBest)
                     } else rawBest
-                    if (best.isEmpty()) {
+                    if (best.isEmpty() || com.example.core.CommandParser.isLikelyNoise(rawBest)) {
                         if (handsFreeSession && continuousEnabled) {
-                            scheduleResume(550L)
+                            scheduleResume(650L)
                         } else {
                             _state.value = _state.value.copy(isListening = false, rmsNormalized = 0f)
                         }
@@ -615,6 +624,8 @@ class VoiceManager(
                         rmsNormalized = 0f,
                         partialText = "",
                         lastHeardText = best,
+                        lastRawTranscript = rawBest,
+                        lastConfidence = bestScore,
                         lastError = null,
                     )
                     onFinalTranscript(best)
@@ -628,7 +639,7 @@ class VoiceManager(
                     if (expectedGen != sessionGen) return
                     val rawPartial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
-                    val partial = if (activeLanguage == VoiceLanguage.AUTO_HINGLISH || activeLanguage == VoiceLanguage.HINDI) {
+                    val partial = if (activeLanguage == VoiceLanguage.AUTO_HINGLISH) {
                         HinglishTransliterator.toHinglish(rawPartial)
                     } else rawPartial
                     if (partial.isNotEmpty()) {
@@ -763,7 +774,11 @@ class VoiceManager(
             return
         }
         try {
-            val tts = textToSpeech ?: return
+            val tts = textToSpeech ?: run {
+                isTtsSpeaking = false
+                if (handsFreeSession && continuousEnabled) scheduleResume(650L)
+                return
+            }
             val spoken = HindiSpeechFormatter.formatForTts(text, language)
             lastSpokenText = "$text $spoken"
             lastSpokenAtMs = System.currentTimeMillis()
@@ -771,7 +786,11 @@ class VoiceManager(
             applyBestTtsVoice(tts, language)
             tts.setPitch(1.0f)
             tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
-            tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_reply_${System.currentTimeMillis()}")
+            val res = tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_reply_${System.currentTimeMillis()}")
+            if (res == TextToSpeech.ERROR) {
+                isTtsSpeaking = false
+                if (handsFreeSession && continuousEnabled) scheduleResume(850L)
+            }
         } catch (_: Exception) {
             isTtsSpeaking = false
             if (handsFreeSession && continuousEnabled) scheduleResume(850L)

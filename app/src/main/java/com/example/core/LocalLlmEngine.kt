@@ -43,6 +43,13 @@ object LocalLlmEngine {
     private val _status = MutableStateFlow<LocalLlmStatus>(LocalLlmStatus.Idle)
     val status: StateFlow<LocalLlmStatus> = _status.asStateFlow()
 
+    private val localHistory = ArrayDeque<Pair<String, String>>()
+    private const val MAX_LOCAL_HISTORY = 6
+
+    fun clearHistory() {
+        synchronized(localHistory) { localHistory.clear() }
+    }
+
     val isReady: Boolean
         get() = loadedHandle != null
 
@@ -160,11 +167,13 @@ object LocalLlmEngine {
             val modelName = loadedName
             _status.value = LocalLlmStatus.Generating(modelName)
 
-            val langRule = when (language) {
-                VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
-                    "Reply naturally and concisely in Indian English."
-                else ->
-                    "ALWAYS reply in natural everyday Hinglish using ONLY Roman/English letters (example: 'Haan bhai, YouTube khol raha hoon'). NEVER write Devanagari Hindi script."
+            val replyLang = LanguageDetector.detect(userText, language)
+            val langRule = LanguageDetector.promptInstruction(replyLang)
+            val memoryBlock = com.example.core.agent.MemoryAndHabitEngine.buildPromptContext(userText, maxEntries = 4)
+            val memorySection = if (memoryBlock.isNotBlank()) "\nUser memory:\n$memoryBlock\n" else ""
+            val recentBlock = synchronized(localHistory) {
+                if (localHistory.isEmpty()) "" else "\nRecent conversation:\n" +
+                    localHistory.joinToString("\n") { (r, t) -> "$r: ${t.take(140)}" } + "\n"
             }
 
             val screenBlock = if (!screenContext.isNullOrBlank()) {
@@ -174,19 +183,19 @@ object LocalLlmEngine {
             }
 
             val systemPrompt = """
-                You are MACdive, a friendly Android voice assistant.
+                You are MACdive, an intelligent, friendly JARVIS-like Android AI assistant.
                 $langRule
-                Understand Hindi, Hinglish, and English naturally.
-                Reply directly in 1-2 short natural sentences with NO markdown, NO HTML, and NO JSON.
-                Never perform banking, UPI, OTP, or PIN actions.
-            """.trimIndent() + screenBlock
+                Understand Hindi, Hinglish, and English naturally using the recent conversation.
+                Answer directly in 1-3 concise natural sentences with NO markdown, NO HTML, and NO JSON.
+                Avoid repeating introductions. Never perform banking, UPI, OTP, or PIN actions.
+            """.trimIndent() + memorySection + recentBlock + screenBlock
 
             try {
                 val result = Llama.complete(
                     model = handle,
                     prompt = userText.trim(),
                     systemPrompt = systemPrompt,
-                    maxTokens = 160,
+                    maxTokens = 200,
                 )
                 val raw = result.text.trim()
                 val speed = result.tokensPerSecond.toFloat()
@@ -194,9 +203,21 @@ object LocalLlmEngine {
 
                 val parsed = parseStructuredOutput(raw)
                 val safeText = RemoteLlmClient.stripMarkupAndJson(parsed.first)
-                val cleanReply = HinglishTransliterator.toHinglish(
-                    safeText.ifBlank { "Samajh gaya bhai — boliye aur kya madad karun?" }
-                )
+                val fallbackText = when (replyLang) {
+                    ReplyLanguage.HINDI_DEVANAGARI -> "समझ गया — बताइए और क्या मदद करूँ?"
+                    ReplyLanguage.ENGLISH -> "Got it — how else can I help?"
+                    ReplyLanguage.HINGLISH -> "Samajh gaya bhai — boliye aur kya madad karun?"
+                }
+                val cleanReply = if (replyLang == ReplyLanguage.HINGLISH) {
+                    HinglishTransliterator.toHinglish(safeText.ifBlank { fallbackText })
+                } else {
+                    safeText.ifBlank { fallbackText }
+                }
+                synchronized(localHistory) {
+                    localHistory.addLast("User" to userText.trim())
+                    localHistory.addLast("MACdive" to cleanReply.trim())
+                    while (localHistory.size > MAX_LOCAL_HISTORY) localHistory.removeFirst()
+                }
                 Result.success(
                     LocalLlmReply(
                         text = cleanReply,
@@ -222,12 +243,8 @@ object LocalLlmEngine {
             val modelName = loadedName
             _status.value = LocalLlmStatus.Generating(modelName)
 
-            val langRule = when (language) {
-                VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
-                    "Write 'reply' in concise English."
-                else ->
-                    "ALWAYS write 'reply' in natural everyday Hinglish using ONLY Roman/English letters. NEVER use Devanagari script."
-            }
+            val replyLang = LanguageDetector.detect(goal, language)
+            val langRule = LanguageDetector.promptInstruction(replyLang)
             val screenBlock = if (!screenContext.isNullOrBlank()) {
                 "\nVisible screen elements:\n${screenContext.take(750)}\n"
             } else {
@@ -255,7 +272,12 @@ object LocalLlmEngine {
                 )
                 _status.value = LocalLlmStatus.Ready(modelName, loadedPath)
                 val dec = RemoteLlmClient.parseAgentDecision(result.text)
-                Result.success(dec.copy(reply = HinglishTransliterator.toHinglish(dec.reply)))
+                val adaptedReply = if (replyLang == ReplyLanguage.HINGLISH) {
+                    HinglishTransliterator.toHinglish(dec.reply)
+                } else {
+                    dec.reply
+                }
+                Result.success(dec.copy(reply = adaptedReply))
             } catch (t: Throwable) {
                 _status.value = LocalLlmStatus.Ready(modelName, loadedPath)
                 Result.failure(t)

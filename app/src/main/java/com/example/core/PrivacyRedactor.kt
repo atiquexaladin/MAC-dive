@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 object PrivacyRedactor {
 
     private val otpRegex = Regex("""(?i)\b(otp|code|pin|mpin|cvv|passcode|password)\s*(?:is|hai|:|=|-)?\s*\d{3,8}\b""")
+    private val textPasswordRegex = Regex("""(?i)\b(password|passcode|secret\s*key|api\s*key)\s*(?:is|hai|:|=|-)\s*([^\s,;.]{3,})""")
     private val aadhaarRegex = Regex("""\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b""")
     private val cardRegex = Regex("""\b(?:\d{4}[\s-]?){3,4}\d{1,4}\b""")
     private val upiPinRegex = Regex("""(?i)\b(upi\s*pin|atm\s*pin)\s*\d{4,6}\b""")
@@ -33,10 +34,21 @@ object PrivacyRedactor {
         return (hasApp && hasAction) || hasExplicitSecret || hasMoneyTransfer
     }
 
+    /**
+     * Returns true if the text is predominantly a raw credential/secret assignment that must never
+     * be persisted in ordinary assistant memory.
+     */
+    fun isPureSecretStatement(raw: String): Boolean {
+        val lower = raw.lowercase().trim()
+        return Regex("""(?i)^(?:mera|my|mere)?\s*(?:password|passcode|pin|mpin|upi\s*pin|atm\s*pin|cvv|otp|api\s*key)\s*(?:is|hai|:|=|-)?\s*\S+$""")
+            .matches(lower)
+    }
+
     fun redact(text: String): String {
         var result = text
         result = upiPinRegex.replace(result) { "${it.groupValues[1]} ••••" }
         result = otpRegex.replace(result) { "${it.groupValues[1]} ••••" }
+        result = textPasswordRegex.replace(result) { "${it.groupValues[1]} ••••" }
         result = cardRegex.replace(result) { "•••• •••• ••••" }
         result = aadhaarRegex.replace(result) { "•••• •••• ••••" }
         return result

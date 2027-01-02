@@ -16,11 +16,13 @@ import com.example.core.GuardRuntimeState
 import com.example.core.HindiSpeechFormatter
 import com.example.core.HinglishAssistantBrain
 import com.example.core.HinglishTransliterator
+import com.example.core.LanguageDetector
 import com.example.core.LocalLlmEngine
 import com.example.core.LocalLlmStatus
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
 import com.example.core.RemoteLlmClient
+import com.example.core.ReplyLanguage
 import com.example.core.SecureKeyStore
 import kotlinx.coroutines.delay
 import com.example.data.DownloadProgress
@@ -313,6 +315,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     goal = trimmed,
                     settings = currentSettings,
                     deviceController = deviceController,
+                    speechConfidence = voiceManager.state.value.lastConfidence,
                 )
                 val thinkMs = System.currentTimeMillis() - thinkStart
                 val sttMs = voiceManager.state.value.lastSttMs
@@ -329,9 +332,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         goal = trimmed,
                     )
                 }
-                val safeReply = HinglishTransliterator.toHinglish(
-                    if (currentSettings.redactSensitiveEnabled) PrivacyRedactor.redact(outcome.reply) else outcome.reply
-                )
+                val redactedReply = if (currentSettings.redactSensitiveEnabled) PrivacyRedactor.redact(outcome.reply) else outcome.reply
+                val replyLang = LanguageDetector.detect(trimmed, currentSettings.voiceLanguage)
+                val safeReply = if (replyLang == ReplyLanguage.HINDI_DEVANAGARI || LanguageDetector.devanagariRatio(redactedReply) >= 0.25f) {
+                    redactedReply
+                } else {
+                    HinglishTransliterator.toHinglish(redactedReply)
+                }
                 repository.addLog(safeReply, isUser = false, isBlocked = outcome.blocked, actionLabel = outcome.actionLabel)
                 val openAiKey = if (currentSettings.ttsEngine == TtsEnginePreset.OPENAI_TTS) {
                     SecureKeyStore.decrypt(currentSettings.encryptedKeyFor(LlmProviderPreset.OPENAI))
@@ -375,6 +382,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     "Battery abhi ${snap.batteryPercent}% hai$charging."
                 }
+            }
+            is ParsedCommand.RamStatus -> {
+                label = "RAM"
+                deviceController.getRamReport(LanguageDetector.detect("", s.voiceLanguage))
+            }
+            is ParsedCommand.StorageStatus -> {
+                label = "STORAGE"
+                deviceController.getStorageReport(LanguageDetector.detect("", s.voiceLanguage))
+            }
+            is ParsedCommand.DeviceInfo -> {
+                label = "DEVICE"
+                deviceController.getDeviceInfoReport(LanguageDetector.detect("", s.voiceLanguage))
+            }
+            is ParsedCommand.RecentDownloads -> {
+                label = "FILES"
+                deviceController.openRecentDownloads(parsed.query, LanguageDetector.detect(parsed.query, s.voiceLanguage))
             }
             is ParsedCommand.TimeAndDate -> {
                 label = "CLOCK"
@@ -570,9 +593,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val safeReply = HinglishTransliterator.toHinglish(
-            if (s.redactSensitiveEnabled) PrivacyRedactor.redact(reply) else reply
-        )
+        val redactedReply = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(reply) else reply
+        val safeReply = if (s.voiceLanguage == VoiceLanguage.HINDI || LanguageDetector.devanagariRatio(redactedReply) >= 0.25f) {
+            redactedReply
+        } else {
+            HinglishTransliterator.toHinglish(redactedReply)
+        }
         repository.addLog(safeReply, isUser = false, isBlocked = blocked, actionLabel = label)
         voiceManager.speak(safeReply, s.voiceLanguage, s.speechRate, s.ttsEnabled)
     }
@@ -731,12 +757,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addMemory(text: String) {
         val clean = text.trim()
         if (clean.length < 3) return
+        if (PrivacyRedactor.isPureSecretStatement(clean)) {
+            _uiBanner.value = "Security ke liye passwords, OTPs ya PINs save nahi kiye jaate."
+            return
+        }
         val saved = com.example.core.agent.MemoryAndHabitEngine.rememberFact(clean, category = "FACT")
         if (saved != null) {
             _uiBanner.value = "Memory saved: ${saved.text.take(60)}"
             viewModelScope.launch {
                 repository.addLog("Saved memory: ${saved.text}", isUser = false, actionLabel = "MEMORY")
             }
+        }
+    }
+
+    fun editMemory(id: String, newText: String) {
+        val clean = newText.trim()
+        if (clean.length < 3) return
+        if (PrivacyRedactor.isPureSecretStatement(clean)) {
+            _uiBanner.value = "Security ke liye passwords, OTPs ya PINs save nahi kiye jaate."
+            return
+        }
+        val updated = com.example.core.agent.MemoryAndHabitEngine.updateFact(id, clean)
+        if (updated != null) {
+            _uiBanner.value = "Memory updated."
         }
     }
 

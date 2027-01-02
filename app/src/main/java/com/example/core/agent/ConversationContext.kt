@@ -1,5 +1,7 @@
 package com.example.core.agent
 
+import com.example.core.ReplyLanguage
+
 /**
  * Spatial position of an observed UI element on screen (derived from real bounds, not fixed coordinates).
  */
@@ -23,6 +25,14 @@ data class ContextElementRef(
     val centerY: Float,
 )
 
+data class ConversationTurn(
+    val user: String,
+    val assistant: String,
+    val topic: String? = null,
+    val language: ReplyLanguage = ReplyLanguage.HINGLISH,
+    val timestampMs: Long = 0L,
+)
+
 sealed interface ReferenceResolution<out T> {
     data class Resolved<T>(val value: T) : ReferenceResolution<T>
     data class Ambiguous<T>(val candidates: List<T>, val prompt: String) : ReferenceResolution<T>
@@ -39,6 +49,11 @@ data class TaskContextSnapshot(
     val lastCursorY: Float? = null,
     val lastHoveredLabel: String? = null,
     val lastActionType: String? = null,
+    val lastUserQuery: String? = null,
+    val lastAssistantReply: String? = null,
+    val lastTopic: String? = null,
+    val lastReplyLanguage: ReplyLanguage = ReplyLanguage.HINGLISH,
+    val lastAmbiguousOptions: List<String> = emptyList(),
     val pendingClarificationQuestion: String? = null,
     val pendingActionType: String? = null,
     val updatedAtMs: Long = 0L,
@@ -47,7 +62,8 @@ data class TaskContextSnapshot(
 )
 
 /**
- * Task-level conversational memory with explicit expiration and zero-guess reference resolution.
+ * Task-level conversational memory with explicit expiration, multi-turn history,
+ * and zero-guess reference resolution.
  */
 class ConversationContext(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
@@ -55,13 +71,68 @@ class ConversationContext(
     private val contactTtlMs: Long = 3 * 60_000L,
     private val elementTtlMs: Long = 90_000L,
 ) {
+    private val maxRecentTurns = 10
+
     @Volatile
     private var snapshot = TaskContextSnapshot()
 
     @Volatile
     private var lastObservedElements: List<ContextElementRef> = emptyList()
 
+    private val turns = ArrayDeque<ConversationTurn>()
+
     fun current(): TaskContextSnapshot = snapshot
+
+    @Synchronized
+    fun recentTurns(limit: Int = 6): List<ConversationTurn> = turns.takeLast(limit)
+
+    @Synchronized
+    fun recordTurn(
+        user: String,
+        assistant: String,
+        topic: String? = null,
+        language: ReplyLanguage = snapshot.lastReplyLanguage,
+    ) {
+        val now = clockMs()
+        val cleanUser = user.trim()
+        val cleanAssistant = assistant.trim()
+        if (cleanUser.isNotEmpty() || cleanAssistant.isNotEmpty()) {
+            turns.addLast(
+                ConversationTurn(
+                    user = cleanUser,
+                    assistant = cleanAssistant,
+                    topic = topic ?: snapshot.lastTopic,
+                    language = language,
+                    timestampMs = now,
+                ),
+            )
+            while (turns.size > maxRecentTurns) {
+                turns.removeFirst()
+            }
+        }
+        snapshot = snapshot.copy(
+            lastUserQuery = cleanUser.ifEmpty { snapshot.lastUserQuery },
+            lastAssistantReply = cleanAssistant.ifEmpty { snapshot.lastAssistantReply },
+            lastTopic = topic ?: snapshot.lastTopic,
+            lastReplyLanguage = language,
+            updatedAtMs = now,
+        )
+    }
+
+    @Synchronized
+    fun recordAmbiguousOptions(options: List<String>) {
+        snapshot = snapshot.copy(
+            lastAmbiguousOptions = options.filter { it.isNotBlank() }.take(5),
+            updatedAtMs = clockMs(),
+        )
+    }
+
+    @Synchronized
+    fun resolveOrdinalOption(index: Int): String? {
+        val pool = snapshot.lastAmbiguousOptions
+        if (index !in pool.indices) return null
+        return pool[index]
+    }
 
     @Synchronized
     fun recordAppOpened(appName: String, packageName: String = "") {
@@ -139,6 +210,7 @@ class ConversationContext(
     fun reset() {
         snapshot = TaskContextSnapshot()
         lastObservedElements = emptyList()
+        turns.clear()
     }
 
     /**

@@ -57,6 +57,7 @@ import com.example.core.DeviceController
 import com.example.core.GuardRuntimeState
 import com.example.core.HindiSpeechFormatter
 import com.example.core.HinglishTransliterator
+import com.example.core.LanguageDetector
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
 import com.example.core.SecureKeyStore
@@ -111,6 +112,7 @@ class FloatingOrbService : Service() {
     private var directReceivedPartial = false
     private var consecutiveHardErrors = 0
     private var activeLocaleTag = "hi-IN"
+    @Volatile private var activeVoiceLanguage: VoiceLanguage = VoiceLanguage.AUTO_HINGLISH
     private var cloudListenJob: Job? = null
     @Volatile private var cloudCancelFlag: Boolean = false
     @Volatile private var isManualTapSession: Boolean = false
@@ -188,6 +190,7 @@ class FloatingOrbService : Service() {
                 bubbleEnabled = s.cursorBubbleEnabled
                 continuousEnabled = s.continuousListeningEnabled
                 activeLocaleTag = s.voiceLanguage.localeTag
+                activeVoiceLanguage = s.voiceLanguage
                 cursorView?.setBubbleEnabled(s.cursorBubbleEnabled)
                 if (!s.continuousListeningEnabled) {
                     handsFreeActive = false
@@ -663,8 +666,12 @@ class FloatingOrbService : Service() {
                         consecutiveHardErrors = 0
                         val rawSpoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()?.trim().orEmpty()
-                        val spoken = HinglishTransliterator.toHinglish(rawSpoken)
-                        if (spoken.isNotEmpty()) {
+                        val spoken = if (activeVoiceLanguage == VoiceLanguage.AUTO_HINGLISH) {
+                            HinglishTransliterator.toHinglish(rawSpoken)
+                        } else {
+                            rawSpoken
+                        }
+                        if (spoken.isNotEmpty() && !CommandParser.isLikelyNoise(rawSpoken)) {
                             CursorAgentBus.emit(CursorAgentEvent.LiveTranscript(userText = spoken, isListening = false))
                             serviceScope.launch { executeOverlayCommand(spoken) }
                         } else if (handsFreeActive && continuousEnabled && !stopRequested && !isGuardActive()) {
@@ -678,7 +685,11 @@ class FloatingOrbService : Service() {
                         if (expectedGen != directSessionGen) return
                         val rawPartial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()?.trim().orEmpty()
-                        val partial = HinglishTransliterator.toHinglish(rawPartial)
+                        val partial = if (activeVoiceLanguage == VoiceLanguage.AUTO_HINGLISH) {
+                            HinglishTransliterator.toHinglish(rawPartial)
+                        } else {
+                            rawPartial
+                        }
                         if (partial.isNotEmpty()) {
                             directReceivedPartial = true
                             consecutiveHardErrors = 0
@@ -842,12 +853,18 @@ class FloatingOrbService : Service() {
             }
         }
 
-        val safeReply = HinglishTransliterator.toHinglish(
-            if (s.redactSensitiveEnabled) PrivacyRedactor.redact(lastReply) else lastReply
-        )
+        val redactedReply = if (s.redactSensitiveEnabled) PrivacyRedactor.redact(lastReply) else lastReply
+        val safeReply = if (s.voiceLanguage == VoiceLanguage.HINDI ||
+            com.example.core.LanguageDetector.devanagariRatio(redactedReply) >= 0.25f
+        ) {
+            redactedReply
+        } else {
+            HinglishTransliterator.toHinglish(redactedReply)
+        }
+        val displayUser = if (s.voiceLanguage == VoiceLanguage.HINDI) userLog else HinglishTransliterator.toHinglish(userLog)
         repository.addLog(safeReply, isUser = false, isBlocked = lastBlocked, actionLabel = "CURSOR")
         showTranscriptOverlay(
-            userText = HinglishTransliterator.toHinglish(userLog),
+            userText = displayUser,
             replyText = safeReply,
             autoHideMs = if (handsFreeActive) 6500L else 5500L,
         )
@@ -877,25 +894,41 @@ class FloatingOrbService : Service() {
     }
 
     private fun speakOut(text: String, language: VoiceLanguage, rate: Float, enabled: Boolean) {
-        if (!enabled || !ttsReady || text.isBlank()) return
+        if (!enabled || !ttsReady || text.isBlank()) {
+            isTtsSpeaking = false
+            return
+        }
         try {
-            val tts = textToSpeech ?: return
+            val tts = textToSpeech ?: run {
+                isTtsSpeaking = false
+                if (shouldRearmAfterTts) scheduleVoiceRearm(900L, 0)
+                return
+            }
             val spoken = HindiSpeechFormatter.formatForTts(text, language)
             isTtsSpeaking = true
             lastSpokenAtMs = System.currentTimeMillis()
             VoiceManager.applyBestTtsVoice(tts, language)
             tts.setPitch(1.0f)
             tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
-            tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_hud_${System.currentTimeMillis()}")
+            val res = tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_hud_${System.currentTimeMillis()}")
+            if (res == TextToSpeech.ERROR) {
+                isTtsSpeaking = false
+                if (shouldRearmAfterTts) scheduleVoiceRearm(900L, 0)
+            }
         } catch (_: Exception) {
             isTtsSpeaking = false
+            if (shouldRearmAfterTts) scheduleVoiceRearm(900L, 0)
         }
     }
 
     private fun showTranscriptOverlay(userText: String, replyText: String, autoHideMs: Long?) {
         mainHandler.removeCallbacks(hideTranscriptRunnable)
-        val cleanUser = HinglishTransliterator.toHinglish(userText.trim())
-        val cleanReply = HinglishTransliterator.toHinglish(replyText.trim())
+        val rawUser = userText.trim()
+        val rawReply = replyText.trim()
+        val keepUserDevanagari = activeVoiceLanguage == VoiceLanguage.HINDI || LanguageDetector.devanagariRatio(rawUser) >= 0.25f
+        val keepReplyDevanagari = activeVoiceLanguage == VoiceLanguage.HINDI || LanguageDetector.devanagariRatio(rawReply) >= 0.25f
+        val cleanUser = if (keepUserDevanagari) rawUser else HinglishTransliterator.toHinglish(rawUser)
+        val cleanReply = if (keepReplyDevanagari) rawReply else HinglishTransliterator.toHinglish(rawReply)
         if (cleanUser.isEmpty() && cleanReply.isEmpty()) {
             transcriptCardView?.visibility = View.GONE
             return

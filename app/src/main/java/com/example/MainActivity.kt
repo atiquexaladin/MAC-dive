@@ -471,6 +471,7 @@ private fun ScreenRouter(
             onDeleteTask = viewModel::deleteTask,
             onRunTaskNow = viewModel::runTaskNow,
             onAddMemory = viewModel::addMemory,
+            onEditMemory = viewModel::editMemory,
             onDeleteMemory = viewModel::deleteMemory,
             onClearMemories = viewModel::clearMemories,
             onRunRoutine = viewModel::runRoutine,

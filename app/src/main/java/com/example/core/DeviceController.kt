@@ -1,6 +1,7 @@
 package com.example.core
 
 import android.app.ActivityManager
+import android.app.DownloadManager
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
@@ -17,8 +18,10 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.speech.SpeechRecognizer
@@ -39,6 +42,9 @@ data class DeviceHardwareSnapshot(
     val ringerModeLabel: String = "Normal",
     val totalRamGb: Float = 0f,
     val availableRamGb: Float = 0f,
+    val totalStorageGb: Float = 0f,
+    val availableStorageGb: Float = 0f,
+    val usedStorageGb: Float = 0f,
     val speechAvailable: Boolean = false,
     val onDeviceSpeechAvailable: Boolean = false,
     val aiCoreInstalled: Boolean = false,
@@ -121,6 +127,8 @@ class DeviceController(private val context: Context) {
         val battery = readBatterySnapshot()
         val (wifi, netLabel) = readNetworkSnapshot()
         val (totalGb, availGb) = readRamSnapshot()
+        val (totalStorage, availStorage) = readStorageSnapshot()
+        val usedStorage = (totalStorage - availStorage).coerceAtLeast(0f)
         val ringer = when (audioManager?.ringerMode) {
             AudioManager.RINGER_MODE_SILENT -> "Silent"
             AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
@@ -151,6 +159,9 @@ class DeviceController(private val context: Context) {
             ringerModeLabel = ringer,
             totalRamGb = totalGb,
             availableRamGb = availGb,
+            totalStorageGb = totalStorage,
+            availableStorageGb = availStorage,
+            usedStorageGb = usedStorage,
             speechAvailable = SpeechRecognizer.isRecognitionAvailable(context) || onDeviceSpeech,
             onDeviceSpeechAvailable = onDeviceSpeech,
             aiCoreInstalled = hasAiCore,
@@ -223,6 +234,107 @@ class DeviceController(private val context: Context) {
             total to avail
         } catch (_: Exception) {
             0f to 0f
+        }
+    }
+
+    private fun readStorageSnapshot(): Pair<Float, Float> {
+        return try {
+            val stat = StatFs(Environment.getDataDirectory().path)
+            val total = stat.totalBytes / (1024f * 1024f * 1024f)
+            val avail = stat.availableBytes / (1024f * 1024f * 1024f)
+            total to avail
+        } catch (_: Exception) {
+            0f to 0f
+        }
+    }
+
+    fun getRamReport(replyLang: ReplyLanguage = ReplyLanguage.HINGLISH): String {
+        refreshSnapshot()
+        val snap = _snapshot.value
+        if (snap.totalRamGb <= 0f) {
+            return when (replyLang) {
+                ReplyLanguage.HINDI_DEVANAGARI -> "अभी RAM की जानकारी नहीं मिल पाई।"
+                ReplyLanguage.ENGLISH -> "Couldn't read RAM details right now."
+                ReplyLanguage.HINGLISH -> "Abhi RAM details read nahi ho paayi."
+            }
+        }
+        val avail = String.format(Locale.US, "%.1f", snap.availableRamGb)
+        val total = String.format(Locale.US, "%.1f", snap.totalRamGb)
+        val used = String.format(Locale.US, "%.1f", (snap.totalRamGb - snap.availableRamGb).coerceAtLeast(0f))
+        return when (replyLang) {
+            ReplyLanguage.HINDI_DEVANAGARI -> "आपके फोन में कुल $total GB RAM है, जिसमें से अभी $avail GB खाली है और $used GB इस्तेमाल हो रही है।"
+            ReplyLanguage.ENGLISH -> "Your phone has $total GB of RAM — $avail GB is free right now ($used GB in use)."
+            ReplyLanguage.HINGLISH -> "Phone mein total $total GB RAM hai — abhi $avail GB free hai aur $used GB use ho rahi hai."
+        }
+    }
+
+    fun getStorageReport(replyLang: ReplyLanguage = ReplyLanguage.HINGLISH): String {
+        refreshSnapshot()
+        val snap = _snapshot.value
+        if (snap.totalStorageGb <= 0f) {
+            return when (replyLang) {
+                ReplyLanguage.HINDI_DEVANAGARI -> "अभी Storage की जानकारी नहीं मिल पाई।"
+                ReplyLanguage.ENGLISH -> "Couldn't read storage details right now."
+                ReplyLanguage.HINGLISH -> "Abhi storage details read nahi ho paayi."
+            }
+        }
+        val avail = String.format(Locale.US, "%.1f", snap.availableStorageGb)
+        val total = String.format(Locale.US, "%.1f", snap.totalStorageGb)
+        val used = String.format(Locale.US, "%.1f", snap.usedStorageGb)
+        val pctFree = ((snap.availableStorageGb / snap.totalStorageGb) * 100f).toInt().coerceIn(0, 100)
+        return when (replyLang) {
+            ReplyLanguage.HINDI_DEVANAGARI -> "आपके फोन की कुल स्टोरेज $total GB में से अभी $avail GB ($pctFree%) खाली है और $used GB भरी हुई है।"
+            ReplyLanguage.ENGLISH -> "Out of $total GB storage, $avail GB ($pctFree%) is free right now ($used GB used)."
+            ReplyLanguage.HINGLISH -> "Total $total GB storage mein se abhi $avail GB ($pctFree%) khali hai aur $used GB use ho chuki hai."
+        }
+    }
+
+    fun getDeviceInfoReport(replyLang: ReplyLanguage = ReplyLanguage.HINGLISH): String {
+        refreshSnapshot()
+        val snap = _snapshot.value
+        val model = "${Build.MANUFACTURER.replaceFirstChar { it.titlecase(Locale.ROOT) }} ${Build.MODEL}"
+        val androidVer = Build.VERSION.RELEASE
+        val ram = String.format(Locale.US, "%.1f/%.1f GB", snap.availableRamGb, snap.totalRamGb)
+        val stor = String.format(Locale.US, "%.1f/%.1f GB", snap.availableStorageGb, snap.totalStorageGb)
+        return when (replyLang) {
+            ReplyLanguage.HINDI_DEVANAGARI -> "$model (Android $androidVer): बैटरी ${snap.batteryPercent}%, RAM खाली $ram, स्टोरेज खाली $stor, नेटवर्क ${snap.networkLabel}।"
+            ReplyLanguage.ENGLISH -> "$model (Android $androidVer): Battery ${snap.batteryPercent}%, RAM free $ram, Storage free $stor, Network ${snap.networkLabel}."
+            ReplyLanguage.HINGLISH -> "$model (Android $androidVer): Battery ${snap.batteryPercent}%, RAM free $ram, Storage free $stor, Network ${snap.networkLabel}."
+        }
+    }
+
+    /**
+     * Opens Downloads or the zero-permission Android Storage Access Framework document picker.
+     */
+    fun openRecentDownloads(query: String = "", replyLang: ReplyLanguage = ReplyLanguage.HINGLISH): String {
+        val downloadsIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+        val openedDownloads = openIntentSafe(downloadsIntent)
+        if (openedDownloads) {
+            val hint = query.trim()
+            return when (replyLang) {
+                ReplyLanguage.HINDI_DEVANAGARI ->
+                    if (hint.isNotEmpty()) "Downloads खोल दिया है — वहाँ \"$hint\" फाइल देख सकते हैं।" else "Downloads फोल्डर खोल दिया है।"
+                ReplyLanguage.ENGLISH ->
+                    if (hint.isNotEmpty()) "Opened Downloads so you can find \"$hint\"." else "Opened your Downloads folder."
+                ReplyLanguage.HINGLISH ->
+                    if (hint.isNotEmpty()) "Downloads khol diya hai — wahan \"$hint\" file check kar lo." else "Downloads folder khol diya hai."
+            }
+        }
+        val safIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        if (openIntentSafe(safIntent)) {
+            return when (replyLang) {
+                ReplyLanguage.HINDI_DEVANAGARI -> "फाइल चुनने के लिए Android Files (SAF) खोल दिया है।"
+                ReplyLanguage.ENGLISH -> "Opened the Android file picker so you can browse your files."
+                ReplyLanguage.HINGLISH -> "Files browse karne ke liye Android file picker (SAF) khol diya hai."
+            }
+        }
+        return when (replyLang) {
+            ReplyLanguage.HINDI_DEVANAGARI -> "इस फोन पर Downloads या File Manager ऐप नहीं मिला।"
+            ReplyLanguage.ENGLISH -> "No Downloads or File Manager app was found on this device."
+            ReplyLanguage.HINGLISH -> "Is phone par Downloads ya File Manager app nahi mila."
         }
     }
 

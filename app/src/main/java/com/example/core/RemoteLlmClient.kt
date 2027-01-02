@@ -114,17 +114,13 @@ object RemoteLlmClient {
             return@withContext Result.failure(IllegalStateException("${settings.llmProvider.label} API key missing."))
         }
 
-        val langRule = when (language) {
-            VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
-                "Write 'reply' in short clear English."
-            else ->
-                "ALWAYS write 'reply' in natural everyday Hinglish using ONLY Roman/English letters (e.g. 'Haan bhai, YouTube khol raha hoon'). NEVER write Devanagari Hindi script."
-        }
+        val replyLang = LanguageDetector.detect(goal, language)
+        val langRule = LanguageDetector.promptInstruction(replyLang)
         val memoryBlock = com.example.core.agent.MemoryAndHabitEngine.buildPromptContext(goal, maxEntries = 5)
         val memorySection = if (memoryBlock.isNotBlank()) "\nUser long-term memory:\n$memoryBlock" else ""
 
         val systemPrompt = """
-            You are MACdive, an autonomous Android phone operator agent.
+            You are MACdive, a sharp, friendly JARVIS-inspired autonomous Android AI assistant.
             Respond ONLY with ONE raw JSON object (no markdown, no HTML tags, no extra text).
             Allowed action names: OPEN_APP, CLICK_ID, CLICK, TYPE, SEARCH_YT, SEARCH_WEB, MAPS, SCROLL_DOWN, SCROLL_UP, NEXT_REEL, PREV_REEL, BACK, HOME, RECENTS, SCREENSHOT, NOTIFICATIONS, LOCK, TORCH_ON, TORCH_OFF, VOLUME_UP, VOLUME_DOWN, RINGER, MEDIA, BRIGHTNESS, READ_SCREEN, WAIT, DONE, NONE.
             Example for opening an app:
@@ -134,8 +130,10 @@ object RemoteLlmClient {
             Rules:
             - Prefer CLICK_ID with the exact [n] integer from the screen list whenever a matching element is visible.
             - Use OPEN_APP ONLY if the user explicitly asked to open that app right now. NEVER open Google, Chrome, or YouTube unless explicitly requested.
-            - Use SEARCH_WEB ONLY if the user explicitly said "search ... on Google" / "Google pe search karo". For normal questions (weather, meaning, facts, complaints, troubleshooting), ALWAYS use "action":"DONE","done":true and answer in "reply" directly!
-            - If the user is complaining, negating (e.g. "mat khol", "khud open ho raha hai"), or just chatting, ALWAYS use "action":"DONE","done":true and give a helpful, friendly answer in "reply".
+            - Use SEARCH_WEB ONLY if the user explicitly said "search ... on Google" / "Google pe search karo". For normal questions (weather, meaning, science, tech, history, math, facts, complaints, troubleshooting), ALWAYS use "action":"DONE","done":true and answer clearly in "reply" directly!
+            - If a request is ambiguous, ask one brief clarifying question inside "reply" with "action":"DONE","done":true.
+            - Never repeatedly introduce yourself. Avoid robotic lines like "I don't understand".
+            - If the user is complaining, negating (e.g. "mat khol", "khud open ho raha hai"), or just chatting, ALWAYS use "action":"DONE","done":true and give a helpful, honest answer in "reply".
             - If a previous step shows REPLAN or failed/no screen change, adapt by trying a different element, scrolling, or returning DONE honestly — never repeat the exact same failing step!
             - Use TYPE (with "text" and optional "nodeId" for the input box) to enter text; it auto-submits searches.
             - Never automate banking, UPI, OTP, PIN, or payment transfers.
@@ -157,12 +155,17 @@ object RemoteLlmClient {
             settings = settings,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            maxTokens = 400,
-            temperature = 0.2,
+            maxTokens = 450,
+            temperature = 0.25,
         )
         rawResult.map { (raw, _) ->
             val dec = parseAgentDecision(raw)
-            dec.copy(reply = HinglishTransliterator.toHinglish(dec.reply))
+            val adaptedReply = if (replyLang == ReplyLanguage.HINGLISH) {
+                HinglishTransliterator.toHinglish(dec.reply)
+            } else {
+                dec.reply
+            }
+            dec.copy(reply = adaptedReply)
         }
     }
 
@@ -179,19 +182,17 @@ object RemoteLlmClient {
         screenPrompt: String,
         language: VoiceLanguage,
     ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
-        val langRule = when (language) {
-            VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
-                "Reply naturally, clearly, and helpfully in English."
-            else ->
-                "ALWAYS reply in natural everyday Hinglish using ONLY Roman/English letters (e.g. 'Haan bhai, iska matlab ye hai...'). NEVER use Devanagari script."
-        }
+        val replyLang = LanguageDetector.detect(userText, language)
+        val langRule = LanguageDetector.promptInstruction(replyLang)
         val memoryBlock = com.example.core.agent.MemoryAndHabitEngine.buildPromptContext(userText, maxEntries = 8)
         val sys = buildString {
-            append("You are MACdive, a genuinely smart, friendly, helpful AI assistant inside an Android phone — just as capable as ChatGPT or Gemini for answering ANY question, explaining concepts, writing messages/captions/emails/code, brainstorming, jokes, advice, math, and troubleshooting. ")
+            append("You are MACdive, a genuinely intelligent, warm, confident personal AI assistant inside an Android phone inspired by JARVIS. ")
+            append("Answer general knowledge, science, technology, history, mathematics, coding, writing, troubleshooting, and everyday questions accurately in simple, easy-to-understand language. ")
+            append("Understand Hindi (Devanagari & Roman), Hinglish, English, slang, incomplete sentences, follow-ups, and corrections seamlessly using the conversation history. ")
             append(langRule)
-            append(" Give direct, accurate, complete answers: keep simple replies short (1-2 sentences), and give clear well-structured explanations when the user asks something detailed. Avoid markdown tables or HTML tags so answers read cleanly and sound great spoken aloud.")
+            append(" Give direct, honest, complete answers: keep simple replies crisp (1-2 sentences), and explain clearly when asked for detail. Avoid repeatedly introducing yourself, avoid robotic templates like 'I don't understand', and never emit markdown tables or HTML tags so answers sound great spoken aloud. If a request is truly ambiguous, ask one brief clarifying question.")
             if (memoryBlock.isNotBlank()) {
-                append("\nRemembered facts about the user (use naturally when helpful):\n")
+                append("\nRemembered facts about the user (use naturally when relevant; never reveal secrets):\n")
                 append(memoryBlock)
             }
             if (screenPrompt.isNotBlank()) {
@@ -204,11 +205,17 @@ object RemoteLlmClient {
             settings = settings,
             systemPrompt = sys,
             userPrompt = userText,
-            maxTokens = 700,
-            temperature = 0.6,
+            maxTokens = 800,
+            temperature = 0.55,
             history = historySnapshot,
         ).map { (raw, usedLabel) ->
-            HinglishTransliterator.toHinglish(stripMarkupAndJson(raw)) to usedLabel
+            val cleaned = stripMarkupAndJson(raw)
+            val adapted = if (replyLang == ReplyLanguage.HINGLISH) {
+                HinglishTransliterator.toHinglish(cleaned)
+            } else {
+                cleaned
+            }
+            adapted to usedLabel
         }
 
         result.onSuccess { (reply, _) ->

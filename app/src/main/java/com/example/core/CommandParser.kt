@@ -8,6 +8,10 @@ sealed interface ParsedCommand {
     data class Torch(val on: Boolean) : ParsedCommand
     data class OpenSettings(val target: String) : ParsedCommand
     data object BatteryStatus : ParsedCommand
+    data object RamStatus : ParsedCommand
+    data object StorageStatus : ParsedCommand
+    data object DeviceInfo : ParsedCommand
+    data class RecentDownloads(val query: String = "") : ParsedCommand
     data object TimeAndDate : ParsedCommand
     data class RingerMode(val mode: String) : ParsedCommand
     data class Volume(val direction: String) : ParsedCommand
@@ -154,9 +158,10 @@ object CommandParser {
             val cleaned = payload.replace(Regex("(?i)\\s+(and search|and send|aur bhejo|aur search|search karo)$"), "").trim()
             if (cleaned.isNotEmpty()) return ParsedCommand.TypeOnScreen(cleaned, submit)
         }
-        if (lower.contains("mein likho") || lower.contains("me likho") || lower.contains("mein likh") || lower.contains("me likh")) {
+        val likhPhraseRegex = Regex("(?i)\\b(?:mein|me)\\s+(?:likho|likh\\s+de|likh\\s+do|likh)(?!a|i|e)\\b")
+        if (!isGeneralAiQuestion && likhPhraseRegex.containsMatchIn(lower)) {
             val after = text.replace(Regex("(?i).*?(?:likho|likh\\s+de|likh\\s+do|likh)\\s+"), "").trim()
-            if (after.isNotEmpty() && !after.equals(text, ignoreCase = true)) {
+            if (after.isNotEmpty() && !after.equals(text, ignoreCase = true) && !after.lowercase(Locale.ROOT).startsWith("kya")) {
                 return ParsedCommand.TypeOnScreen(after, submit = true)
             }
         }
@@ -165,9 +170,9 @@ object CommandParser {
         // "YouTube pe songs search kar", "biryani search karo", "virat kohli dhundho" always work!
         val isButtonClickPhrase = lower.contains("search button") || lower.contains("search icon") ||
             lower.contains("search box") || lower.contains("search bar") ||
-            lower == "click search" || lower == "tap search" || lower == "search dabao" ||
-            lower == "search daba" || lower == "search click" || lower == "search tap"
-        if (!isButtonClickPhrase && !isComplaintOrNegation) {
+            lower == "click search" || lower == "tap search" || lower.contains("search dabao") ||
+            lower.contains("search daba") || lower == "search click" || lower == "search tap"
+        if (!isButtonClickPhrase && !isComplaintOrNegation && !isGeneralAiQuestion) {
             parseSearchOrPlayCommand(text, lower)?.let { return it }
         }
 
@@ -177,11 +182,14 @@ object CommandParser {
             val target = match.groupValues[1].trim()
             if (target.isNotEmpty()) return ParsedCommand.ClickScreen(normalizeOrdinal(target))
         }
-        if (lower.contains("pe click") || lower.contains("par click") || lower.contains("pe tap") ||
+        val hasWordMaar = Regex("""(?i)\b(maar|maaro)\b""").containsMatchIn(lower)
+        if (!isGeneralAiQuestion && (
+            lower.contains("pe click") || lower.contains("par click") || lower.contains("pe tap") ||
             lower.contains("par tap") || lower.contains("pe touch") || lower.contains("par touch") ||
             lower.contains("dabao") || lower.contains("daba do") || lower.contains("daba de") ||
             lower.contains("click kar") || lower.contains("click karo") || lower.contains("tap kar") ||
-            lower.contains("tap karo") || lower.contains("maar") || lower.contains("दबाओ") || lower.contains("क्लिक")
+            lower.contains("tap karo") || hasWordMaar || lower.contains("दबाओ") || lower.contains("क्लिक")
+            )
         ) {
             val target = text.replace(
                 Regex("(?i)\\b(pe|par|click|tap|karo|kar|dabao|daba|do|de|button|ko|press|touch|maar|maaro|wala|दबाओ|क्लिक)\\b"),
@@ -209,14 +217,50 @@ object CommandParser {
         }
 
         // 5. Battery status (only when actually asking current charge level, NOT "battery life kaise badhaun")
-        if (!isGeneralAiQuestion &&
+        if (!isGeneralAiQuestion && !isComplaintOrNegation &&
             (lower.contains("battery") || lower.contains("बैटरी") || lower == "charge" || lower.contains("charging"))
         ) {
             return ParsedCommand.BatteryStatus
         }
 
+        // 5b. RAM / Memory status (live device RAM — distinct from "RAM kya hoti hai?")
+        if (!isGeneralAiQuestion && !isComplaintOrNegation &&
+            Regex("""(?i)\b(ram|रैम)\b""").containsMatchIn(lower) &&
+            Regex("""(?i)\b(kitni|kitna|free|available|khali|bachi|bacha|used|total|status|check|how\s+much|mere\s+phone|phone\s+mein|device|mera\s+phone|mein|me|show|bata|batao)\b""").containsMatchIn(lower)
+        ) {
+            return ParsedCommand.RamStatus
+        }
+
+        // 5c. Storage status (live internal storage — distinct from "storage kya hota hai?")
+        if (!isGeneralAiQuestion && !isComplaintOrNegation &&
+            (Regex("""(?i)\b(storage|space|स्टोरेज)\b""").containsMatchIn(lower) || lower.contains("disk space") || lower.contains("internal memory")) &&
+            Regex("""(?i)\b(kitni|kitna|free|available|khali|bachi|bacha|used|total|full|status|check|how\s+much|left|remaining|mere\s+phone|phone\s+mein|device|mein|me|show|bata|batao)\b""").containsMatchIn(lower)
+        ) {
+            return ParsedCommand.StorageStatus
+        }
+
+        // 5d. Device specs / info
+        if (!isGeneralAiQuestion && !isComplaintOrNegation &&
+            Regex("""(?i)\b(phone\s+specs?|device\s+info|phone\s+info|android\s+version|model\s+name|phone\s+details|kaunsa\s+phone)\b""").containsMatchIn(lower)
+        ) {
+            return ParsedCommand.DeviceInfo
+        }
+
+        // 5e. Recent downloads / safe file lookup via Android Downloads / SAF
+        if (!isGeneralAiQuestion && !isComplaintOrNegation &&
+            (Regex("""(?i)\b(download|downloads|downloaded|file|files|pdf|document|डाउनलोड|फाइल)\b""").containsMatchIn(lower) &&
+                Regex("""(?i)\b(dikha|dikhao|show|open|khol|kholo|find|search|dhund|dhundho|recent|kal|last|latest|woh|wo|meri|mere|my)\b""").containsMatchIn(lower)) &&
+            !lower.contains("model") && !lower.contains("gguf") && !lower.contains("youtube")
+        ) {
+            val cleanedQuery = text.replace(
+                Regex("""(?i)\b(kal|jo|file|files|download|downloaded|downloads|ki|thi|tha|the|woh|wo|dikha|dikhao|show|open|khol|kholo|please|bhai|yaar|mujhe|meri|mere|recent|latest|last|karo|kar|do|de)\b"""),
+                " "
+            ).replace(Regex("""\s+"""), " ").trim()
+            return ParsedCommand.RecentDownloads(cleanedQuery)
+        }
+
         // 6. Date / Time (only when actually asking current time/date, NOT "time management" or "screen time kam kaise karein")
-        if (!isGeneralAiQuestion &&
+        if (!isGeneralAiQuestion && !isComplaintOrNegation &&
             (lower.contains("time") || lower.contains("samay") || lower.contains("date") || lower.contains("tarikh") || lower.contains("aaj ka din") || lower.contains("समय"))
         ) {
             if (!lower.contains("timer") && !lower.contains("alarm") && !lower.contains("baje")) {
@@ -390,13 +434,13 @@ object CommandParser {
 
         // 18. Open App ("YouTube khol", "YouTube khol de", "युटुब ओपन कर", "WhatsApp chalu karo", "open camera")
         val openIntentRegex = Regex("""(?i)\b(open|kholo|khol|chalao|chalu|launch|start)\b""")
-        if (!isComplaintOrNegation &&
+        if (!isComplaintOrNegation && !isGeneralAiQuestion &&
             (openIntentRegex.containsMatchIn(lower) || lower.contains("pe ja") || lower.contains("par ja"))
         ) {
             val cleanedApp = text.replace(
                 Regex("(?i)\\b(open|kholo|khol|chalao|chalu|launch|start|karo|kar|de|do|pe|par|ja|jao|app|please|zara|bhai|yaar|mujhe|mera|meri)\\b"),
                 ""
-            ).replace(Regex("""\s+"""), " ").trim()
+            ).replace(Regex("""\s+"""), " ").trim().trim('.', '!', '?', ',', '।', ';', ':').trim()
             val words = cleanedApp.split(" ").filter { it.isNotBlank() }
             val looksLikeSentence = cleanedApp.lowercase(Locale.ROOT).let { c ->
                 c.contains("mein ") || c.contains("me ") || c.contains("karke") ||
@@ -407,7 +451,8 @@ object CommandParser {
                     c.contains("key") || c.contains("error") || c.contains("bug") ||
                     c.contains("and all") || c.contains("sab") || c.contains("kuch") ||
                     c.contains("karne") || c.contains("karen") || c.contains("lagta") ||
-                    c.contains("ho raha") || c.contains("ho rha")
+                    c.contains("ho raha") || c.contains("ho rha") || c.contains("kaise") ||
+                    c.contains("kya") || c.contains("simple") || c.contains("matlab")
             }
             if (words.size in 1..3 && !looksLikeSentence) {
                 return ParsedCommand.OpenApp(resolveAppAlias(cleanedApp))
@@ -468,19 +513,26 @@ object CommandParser {
         ).containsMatchIn(l)
     }
 
+    fun isLikelyNoise(raw: String): Boolean {
+        val cleaned = raw.trim()
+        if (cleaned.length < 2) return true
+        val lettersOrDigits = cleaned.count { it.isLetterOrDigit() || it in '\u0900'..'\u097F' }
+        return lettersOrDigits < 2
+    }
+
     /**
      * Detects open-ended knowledge, advice, or how-to questions (e.g. "time management kaise karun",
-     * "battery life kaise badhaun", "sunlight ke fayde", "screen time kam kaise karein") so simple
-     * keyword rules don't hijack them away from the AI brain!
+     * "battery life kaise badhaun", "sunlight ke fayde", "RAM kya hoti hai?", "iska matlab simple language mein samjha")
+     * so simple keyword rules don't hijack them away from the AI brain!
      */
     fun isGeneralQuestionOrAdvice(rawOrLower: String): Boolean {
         val l = rawOrLower.lowercase(Locale.ROOT)
         // Explicit live-status questions stay instant/local
-        if (Regex("""(?i)\b(time\s+kya|kya\s+time|kitna\s+baja|kitne\s+baje|what\s+time|current\s+time|aaj\s+ki\s+date|what\s+date|battery\s+kitni|kitni\s+battery|battery\s+percent|battery\s+level)\b""").containsMatchIn(l)) {
+        if (Regex("""(?i)\b(time\s+kya|kya\s+time|kitna\s+baja|kitne\s+baje|what\s+time|current\s+time|aaj\s+ki\s+date|what\s+date|battery\s+kitni|kitni\s+battery|battery\s+percent|battery\s+level|kitni\s+ram|ram\s+kitni|kitni\s+storage|storage\s+kitni|storage\s+bachi|kitna\s+space|space\s+bacha|how\s+much\s+(?:ram|storage|space|battery))\b""").containsMatchIn(l)) {
             return false
         }
         return Regex(
-            """(?i)\b(kaise|how\s+to|how\s+do|fayde|benefits|tips|badhaun|badhaye|kam\s+kare|management|difference|meaning|matlab|explain|samjhao|samjha|essay|story|poem|shayari|caption|email|code|program|recipe|plan|advice|suggest|best\s+way|kya\s+hota|kya\s+hoti|kya\s+hai)\b"""
+            """(?i)\b(kaise|how\s+to|how\s+do|how\s+does|how\s+is|what\s+is|what\s+are|who\s+is|who\s+was|why\s+is|why\s+do|when\s+did|where\s+is|fayde|benefits|nuksaan|tips|badhaun|badhaye|kam\s+kare|management|difference|meaning|matlab|explain|samjhao|samjha|simple\s+language|aasaan\s+bhasha|essay|story|poem|shayari|caption|email|code|program|recipe|plan|advice|suggest|best\s+way|kya\s+hota|kya\s+hoti|kya\s+hote|kya\s+hai|translate|anuvad|definition|paribhasha|iska\s+matlab|history\s+of|science\s+behind)\b"""
         ).containsMatchIn(l)
     }
 
@@ -544,7 +596,7 @@ object CommandParser {
         return null
     }
 
-    private fun normalizeHinglish(raw: String): String {
+    internal fun normalizeHinglish(raw: String): String {
         var s = raw.trim()
         // Devanagari -> Hinglish action & app keywords (preserves actual query nouns untouched!)
         val devanagariMap = listOf(
@@ -585,9 +637,17 @@ object CommandParser {
             "करना" to "karna", "करो" to "karo", "कर" to "kar", "दो" to "do", "दे" to "de",
             "पर" to "par", "पे" to "pe", "में" to "mein", "को" to "ko", "भाई" to "bhai", "यार" to "yaar",
             "और" to "aur", "नमस्ते" to "namaste", "हैलो" to "hello", "हेलो" to "hello", "धन्यवाद" to "thank you", "शुक्रिया" to "shukriya",
+            "स्टोरेज" to "storage", "रैम" to "ram", "कितनी" to "kitni", "कितना" to "kitna", "बची" to "bachi", "बचा" to "bacha",
+            "डाउनलोड" to "download", "फाइल" to "file", "फाइलें" to "files", "मतलब" to "matlab", "समझाओ" to "samjhao", "समझा" to "samjha",
+            "ब्राइटनेस" to "brightness", "कम" to "kam", "ज़्यादा" to "zyada", "ज्यादा" to "zyada", "बढ़ाओ" to "badhao",
         )
+        // Use Unicode letter/mark/digit boundaries so short Devanagari tokens (कर, पर, दो, दे, कम)
+        // NEVER corrupt longer words like दोस्त, परिवार, करियर, देखो, or डाउनलोड!
         for ((src, dst) in devanagariMap) {
-            if (s.contains(src)) s = s.replace(src, " $dst ")
+            if (s.contains(src)) {
+                val pattern = Regex("(?<![\\p{L}\\p{M}\\p{N}])${Regex.escape(src)}(?![\\p{L}\\p{M}\\p{N}])")
+                s = pattern.replace(s, " $dst ")
+            }
         }
 
         // Common speech-to-text phonetic fixes for Indian English / Hinglish
