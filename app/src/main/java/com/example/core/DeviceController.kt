@@ -1038,6 +1038,11 @@ class DeviceController(private val context: Context) {
         return service.captureScreenSnapshot(maxElements).toPromptText(maxElements)
     }
 
+    suspend fun captureScreenshotForVision(): String? {
+        val service = MacDiveAccessibilityService.instance ?: return null
+        return service.captureScreenshotBase64(maxWidth = 720, jpegQuality = 62)
+    }
+
     fun captureScreenSignature(): com.example.core.agent.ScreenSignature {
         val service = MacDiveAccessibilityService.instance
         if (service == null) {

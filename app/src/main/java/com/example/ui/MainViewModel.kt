@@ -343,6 +343,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val openAiKey = if (currentSettings.ttsEngine == TtsEnginePreset.OPENAI_TTS) {
                     SecureKeyStore.decrypt(currentSettings.encryptedKeyFor(LlmProviderPreset.OPENAI))
                 } else ""
+                val geminiKey = if (currentSettings.ttsEngine == TtsEnginePreset.GEMINI_MALE_TTS) {
+                    SecureKeyStore.decrypt(currentSettings.encryptedKeyFor(LlmProviderPreset.GEMINI))
+                } else ""
                 voiceManager.speak(
                     text = safeReply,
                     language = currentSettings.voiceLanguage,
@@ -350,6 +353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     enabled = currentSettings.ttsEnabled,
                     ttsEngine = currentSettings.ttsEngine,
                     openAiApiKey = openAiKey,
+                    geminiApiKey = geminiKey,
                 )
             } else {
                 handleParsedCommand(direct, currentSettings)
@@ -858,6 +862,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val openAiKey = if (s.ttsEngine == TtsEnginePreset.OPENAI_TTS) {
             SecureKeyStore.decrypt(s.encryptedKeyFor(LlmProviderPreset.OPENAI))
         } else ""
+        val geminiKey = if (s.ttsEngine == TtsEnginePreset.GEMINI_MALE_TTS) {
+            SecureKeyStore.decrypt(s.encryptedKeyFor(LlmProviderPreset.GEMINI))
+        } else ""
         voiceManager.speak(
             text = sample,
             language = s.voiceLanguage,
@@ -865,6 +872,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             enabled = true,
             ttsEngine = s.ttsEngine,
             openAiApiKey = openAiKey,
+            geminiApiKey = geminiKey,
         )
     }
 
@@ -928,10 +936,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 encryptedApiKey = encrypted,
                 updateKeyInMap = updateKey,
             )
+            if (provider != LlmProviderPreset.LOCAL_ONLY) {
+                settingsRepository.setActionMode(ActionModePreset.CLOUD_ONLY)
+            }
             _llmTestStatus.value = if (provider == LlmProviderPreset.LOCAL_ONLY) {
                 "Switched to On-Device mode (100% private)."
             } else {
-                "Active Online AI: ${provider.label} ($cleanModel) — saved!"
+                "Active Online AI: ${provider.label} ($cleanModel) — Vision + Autonomous Agent ready!"
             }
         }
     }

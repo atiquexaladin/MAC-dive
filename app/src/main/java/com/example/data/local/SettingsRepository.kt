@@ -227,10 +227,13 @@ enum class TtsEnginePreset(
     val id: String,
     val label: String,
     val speedBadge: String,
+    val subtitle: String = "",
 ) {
-    LOCAL_ANDROID("LOCAL_ANDROID", "Android Voice", "Instant • Offline"),
-    OPENAI_TTS("OPENAI_TTS", "OpenAI TTS", "Natural • tts-1"),
-    SILENT("SILENT", "Silent", "Text only");
+    GEMINI_MALE_TTS("GEMINI_MALE_TTS", "Jarvis Male (Gemini)", "HD Male • Charon", "ElevenLabs-style deep male Hindi/Hinglish via your Gemini key"),
+    LOCAL_MALE_JARVIS("LOCAL_MALE_JARVIS", "Jarvis Male (Offline)", "Offline • Deep Male", "Uses downloaded HD Hindi/IN male voice (0 API cost)"),
+    OPENAI_TTS("OPENAI_TTS", "OpenAI Male (Onyx)", "HD Male • onyx", "Rich deep male voice via ChatGPT key"),
+    LOCAL_ANDROID("LOCAL_ANDROID", "Android Voice", "Instant • Offline", "Default system voice"),
+    SILENT("SILENT", "Silent", "Text only", "Mute spoken replies");
 
     companion object {
         fun fromId(id: String?): TtsEnginePreset = entries.firstOrNull { it.id == id } ?: LOCAL_ANDROID

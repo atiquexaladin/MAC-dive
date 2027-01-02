@@ -60,12 +60,15 @@ import com.example.core.HinglishTransliterator
 import com.example.core.LanguageDetector
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
+import com.example.core.RemoteLlmClient
 import com.example.core.SecureKeyStore
 import com.example.data.MacDiveRepository
+import com.example.data.local.ActionModePreset
 import com.example.data.local.LlmProviderPreset
 import com.example.data.local.MacDiveDatabase
 import com.example.data.local.SettingsRepository
 import com.example.data.local.SttEnginePreset
+import com.example.data.local.TtsEnginePreset
 import com.example.data.local.VoiceLanguage
 import com.example.voice.CloudVoiceClient
 import com.example.voice.VoiceManager
@@ -778,20 +781,32 @@ class FloatingOrbService : Service() {
             cancelPendingRearm()
             stopDirectCapture()
             AutonomousAgent.cancel()
+            CloudVoiceClient.stopPlayback()
             runCatching { textToSpeech?.stop() }
             val bye = HindiSpeechFormatter.listeningStoppedReply(s.voiceLanguage)
             showTranscriptOverlay(userText = userLog, replyText = bye, autoHideMs = 4000L)
             updateHud("Paused", isListening = false, isBlocked = false)
-            if (s.ttsEnabled && ttsReady) speakOut(bye, s.voiceLanguage, s.speechRate, true)
+            if (s.ttsEnabled && s.ttsEngine != TtsEnginePreset.SILENT) {
+                speakOut(
+                    text = bye,
+                    language = s.voiceLanguage,
+                    rate = s.speechRate,
+                    enabled = true,
+                    ttsEngine = s.ttsEngine,
+                    openAiApiKey = if (s.ttsEngine == TtsEnginePreset.OPENAI_TTS) SecureKeyStore.decrypt(s.encryptedKeyFor(LlmProviderPreset.OPENAI)) else "",
+                    geminiApiKey = if (s.ttsEngine == TtsEnginePreset.GEMINI_MALE_TTS) SecureKeyStore.decrypt(s.encryptedKeyFor(LlmProviderPreset.GEMINI)) else "",
+                )
+            }
             return
         }
 
         val firstParsed = CommandParser.parse(rawText, s.activeEngine, s.bankingGuardEnabled)
+        val onlineAgentActive = s.actionMode == ActionModePreset.CLOUD_ONLY && RemoteLlmClient.isConfigured(s)
         var lastReply: String
         var lastBlocked = false
 
-        when (firstParsed) {
-            is ParsedCommand.ToggleOrb -> {
+        when {
+            firstParsed is ParsedCommand.ToggleOrb -> {
                 if (!firstParsed.enable) {
                     stopRequested = true
                     handsFreeActive = false
@@ -801,31 +816,31 @@ class FloatingOrbService : Service() {
                 }
                 lastReply = if (firstParsed.enable) "Cursor active hai." else "Live cursor band kar diya."
             }
-            is ParsedCommand.CursorDemo -> {
+            firstParsed is ParsedCommand.CursorDemo -> {
                 runBuiltInCursorDemo()
                 lastReply = "Live cursor test complete."
             }
-            is ParsedCommand.OpenSystemAssistant -> {
+            !onlineAgentActive && firstParsed is ParsedCommand.OpenSystemAssistant -> {
                 stopRequested = true
                 handsFreeActive = false
                 lastReply = deviceController.launchSystemAssistant()
             }
-            is ParsedCommand.Call -> {
+            !onlineAgentActive && firstParsed is ParsedCommand.Call -> {
                 stopRequested = true
                 handsFreeActive = false
                 lastReply = deviceController.openDialer(firstParsed.target)
             }
-            is ParsedCommand.Sms -> {
+            !onlineAgentActive && firstParsed is ParsedCommand.Sms -> {
                 stopRequested = true
                 handsFreeActive = false
                 lastReply = deviceController.composeSms(firstParsed.recipient, firstParsed.message)
             }
-            is ParsedCommand.WhatsAppMessage -> {
+            !onlineAgentActive && firstParsed is ParsedCommand.WhatsAppMessage -> {
                 stopRequested = true
                 handsFreeActive = false
                 lastReply = deviceController.composeWhatsApp(firstParsed.recipient, firstParsed.message)
             }
-            is ParsedCommand.ScheduleTask -> {
+            !onlineAgentActive && firstParsed is ParsedCommand.ScheduleTask -> {
                 lastReply = "Tasks schedule karne ke liye MACdive app kholo."
             }
             else -> {
@@ -880,22 +895,122 @@ class FloatingOrbService : Service() {
             !lastBlocked &&
             !isGuardActive()
         shouldRearmAfterTts = allowAutoRearm
-        if (s.ttsEnabled && ttsReady && lastReply.isNotBlank()) {
+        if (s.ttsEnabled && s.ttsEngine != TtsEnginePreset.SILENT && lastReply.isNotBlank()) {
             val formatted = HindiSpeechFormatter.formatForTts(lastReply, s.voiceLanguage)
             lastSpokenText = "$lastReply $formatted"
             lastSpokenAtMs = System.currentTimeMillis()
             isTtsSpeaking = true
-            speakOut(lastReply, s.voiceLanguage, s.speechRate, true)
-            // Rearm happens cleanly in UtteranceProgressListener.onDone / onError so mic never
-            // steals audio while MACdive is still speaking!
+            speakOut(
+                text = lastReply,
+                language = s.voiceLanguage,
+                rate = s.speechRate,
+                enabled = true,
+                ttsEngine = s.ttsEngine,
+                openAiApiKey = if (s.ttsEngine == TtsEnginePreset.OPENAI_TTS) SecureKeyStore.decrypt(s.encryptedKeyFor(LlmProviderPreset.OPENAI)) else "",
+                geminiApiKey = if (s.ttsEngine == TtsEnginePreset.GEMINI_MALE_TTS) SecureKeyStore.decrypt(s.encryptedKeyFor(LlmProviderPreset.GEMINI)) else "",
+            )
+            // Rearm happens cleanly in onDone / onError so mic never steals audio while MACdive speaks!
         } else if (allowAutoRearm) {
             scheduleVoiceRearm(950L, 0)
         }
     }
 
-    private fun speakOut(text: String, language: VoiceLanguage, rate: Float, enabled: Boolean) {
-        if (!enabled || !ttsReady || text.isBlank()) {
+    private fun speakOut(
+        text: String,
+        language: VoiceLanguage,
+        rate: Float,
+        enabled: Boolean,
+        ttsEngine: TtsEnginePreset = TtsEnginePreset.LOCAL_ANDROID,
+        openAiApiKey: String = "",
+        geminiApiKey: String = "",
+    ) {
+        if (!enabled || ttsEngine == TtsEnginePreset.SILENT || text.isBlank()) {
             isTtsSpeaking = false
+            return
+        }
+        val spoken = HindiSpeechFormatter.formatForTts(text, language)
+        if (ttsEngine == TtsEnginePreset.GEMINI_MALE_TTS && geminiApiKey.isNotBlank()) {
+            isTtsSpeaking = true
+            lastSpokenAtMs = System.currentTimeMillis()
+            serviceScope.launch {
+                val res = CloudVoiceClient.synthesizeGeminiMaleSpeech(
+                    context = this@FloatingOrbService,
+                    text = spoken,
+                    apiKey = geminiApiKey,
+                    voiceName = "Charon",
+                )
+                res.fold(
+                    onSuccess = { wav ->
+                        CloudVoiceClient.playAudioFile(
+                            file = wav,
+                            onDone = {
+                                isTtsSpeaking = false
+                                lastSpokenAtMs = System.currentTimeMillis()
+                                if (shouldRearmAfterTts) scheduleVoiceRearm(1100L, 0)
+                            },
+                            onError = {
+                                isTtsSpeaking = false
+                                speakLocalOut(spoken, language, rate, preferMale = true)
+                            },
+                        )
+                    },
+                    onFailure = {
+                        isTtsSpeaking = false
+                        speakLocalOut(spoken, language, rate, preferMale = true)
+                    },
+                )
+            }
+            return
+        }
+        if (ttsEngine == TtsEnginePreset.OPENAI_TTS && openAiApiKey.isNotBlank()) {
+            isTtsSpeaking = true
+            lastSpokenAtMs = System.currentTimeMillis()
+            serviceScope.launch {
+                val res = CloudVoiceClient.synthesizeOpenAiSpeech(
+                    context = this@FloatingOrbService,
+                    text = spoken,
+                    apiKey = openAiApiKey,
+                    speed = rate,
+                    voice = "onyx",
+                )
+                res.fold(
+                    onSuccess = { mp3 ->
+                        CloudVoiceClient.playAudioFile(
+                            file = mp3,
+                            onDone = {
+                                isTtsSpeaking = false
+                                lastSpokenAtMs = System.currentTimeMillis()
+                                if (shouldRearmAfterTts) scheduleVoiceRearm(1100L, 0)
+                            },
+                            onError = {
+                                isTtsSpeaking = false
+                                speakLocalOut(spoken, language, rate, preferMale = true)
+                            },
+                        )
+                    },
+                    onFailure = {
+                        isTtsSpeaking = false
+                        speakLocalOut(spoken, language, rate, preferMale = true)
+                    },
+                )
+            }
+            return
+        }
+        val preferMale = ttsEngine == TtsEnginePreset.LOCAL_MALE_JARVIS ||
+            ttsEngine == TtsEnginePreset.GEMINI_MALE_TTS ||
+            ttsEngine == TtsEnginePreset.OPENAI_TTS
+        speakLocalOut(spoken, language, rate, preferMale = preferMale)
+    }
+
+    private fun speakLocalOut(
+        spoken: String,
+        language: VoiceLanguage,
+        rate: Float,
+        preferMale: Boolean = false,
+    ) {
+        if (!ttsReady || spoken.isBlank()) {
+            isTtsSpeaking = false
+            if (shouldRearmAfterTts) scheduleVoiceRearm(900L, 0)
             return
         }
         try {
@@ -904,12 +1019,16 @@ class FloatingOrbService : Service() {
                 if (shouldRearmAfterTts) scheduleVoiceRearm(900L, 0)
                 return
             }
-            val spoken = HindiSpeechFormatter.formatForTts(text, language)
             isTtsSpeaking = true
             lastSpokenAtMs = System.currentTimeMillis()
-            VoiceManager.applyBestTtsVoice(tts, language)
-            tts.setPitch(1.0f)
-            tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
+            VoiceManager.applyBestTtsVoice(tts, language, preferMale = preferMale)
+            if (preferMale) {
+                tts.setPitch(0.88f)
+                tts.setSpeechRate((rate * 0.94f).coerceIn(0.68f, 1.45f))
+            } else {
+                tts.setPitch(1.0f)
+                tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
+            }
             val res = tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_hud_${System.currentTimeMillis()}")
             if (res == TextToSpeech.ERROR) {
                 isTtsSpeaking = false

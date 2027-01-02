@@ -210,7 +210,53 @@ object AutonomousAgent {
             return AgentOutcome(reply = reason, blocked = true, actionLabel = "GUARD", taskState = AgentTaskState.FAILED)
         }
 
-        // 1b. If intent is ambiguous or low-confidence speech, ASK instead of guessing!
+        val hasRemote = RemoteLlmClient.isConfigured(settings)
+        val hasLocal = hasAnyLocalModel(settings)
+        val onlineAgentActive = settings.actionMode == com.example.data.local.ActionModePreset.CLOUD_ONLY && hasRemote
+
+        // 1b. If Online Agent is active, let the connected cloud AI handle understanding, chat AND phone actions directly
+        // (skip local ambiguity/regex parsers while preserving Banking Guard & risky confirmation).
+        if (onlineAgentActive) {
+            if (settings.confirmRiskyActions && intent.safety.requiresConfirmation && !confirmedRisky) {
+                val prompt = intent.safety.reason.ifBlank { "Confirm karein?" }
+                stateMachine.transitionTo(AgentTaskState.WAITING_FOR_USER, "Awaiting user confirmation")
+                return AgentOutcome(
+                    reply = prompt,
+                    actionLabel = "CONFIRM",
+                    requiresConfirmation = true,
+                    confirmationPrompt = prompt,
+                    pendingIntent = intent,
+                    taskState = AgentTaskState.WAITING_FOR_USER,
+                )
+            }
+            val lowerTrim = trimmed.lowercase(Locale.ROOT)
+            if ((lowerTrim.startsWith("yaad rakh") || lowerTrim.startsWith("remember")) &&
+                PrivacyRedactor.isPureSecretStatement(trimmed)
+            ) {
+                return AgentOutcome(
+                    reply = "Security ke liye passwords, OTPs ya PINs main memory mein save nahi karta.",
+                    blocked = true,
+                    actionLabel = "GUARD",
+                )
+            }
+            CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(true))
+            return try {
+                val res = runLlmAgentLoop(
+                    goal = goal.trim().ifBlank { trimmed },
+                    settings = settings,
+                    deviceController = deviceController,
+                    useRemote = true,
+                    brainLabel = brain,
+                    onStepProgress = onStepProgress,
+                )
+                context.recordTurn(trimmed, res.reply, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
+                res
+            } finally {
+                CursorAgentBus.emit(CursorAgentEvent.AgentBorderActive(false))
+            }
+        }
+
+        // 1c. If intent is ambiguous or low-confidence speech, ASK instead of guessing!
         if (intent.isAmbiguous) {
             val ask = intent.clarificationPrompt ?: "Thoda clear bolo bhai, kya karna hai?"
             context.setPendingClarification(ask, intent.intentType.name)
@@ -232,7 +278,7 @@ object AutonomousAgent {
             return AgentOutcome(reply = ask, actionLabel = "CLARIFY", taskState = AgentTaskState.WAITING_FOR_USER)
         }
 
-        // 1c. Strict schema validation + confirmation gate for irreversible/risky commands
+        // 1d. Strict schema validation + confirmation gate for irreversible/risky commands
         if (intent.intentType != IntentType.UNKNOWN && intent.intentType != IntentType.HARDWARE) {
             val validated = intent.validateSchema()
             if (validated.isFailure) {
@@ -315,8 +361,6 @@ object AutonomousAgent {
 
         // 4. Hybrid AI Conversation Engine:
         //    Remote Cloud AI -> automatic fallback to Local GGUF -> smart HinglishAssistantBrain (tech Q&A, math, units, simplification)
-        val hasRemote = RemoteLlmClient.isConfigured(settings)
-        val hasLocal = hasAnyLocalModel(settings)
         val casual = isCasualChat(trimmed)
         var cloudFailureReason: String? = null
 
@@ -421,6 +465,8 @@ object AutonomousAgent {
             hasCloudKey = hasRemote,
             hasLocalModel = hasLocal,
             cloudError = cloudFailureReason,
+            providerLabel = settings.llmProvider.label,
+            modelId = RemoteLlmClient.effectiveModel(settings),
         )
         context.recordTurn(trimmed, fallback, HinglishAssistantBrain.detectTopic(trimmed), replyLang)
         return AgentOutcome(reply = fallback, actionLabel = if (cloudFailureReason != null) "OFFLINE" else "TIP", taskState = AgentTaskState.WAITING_FOR_USER)
@@ -731,28 +777,85 @@ object AutonomousAgent {
 
             val screenPrompt = deviceController.captureScreenPrompt(36)
             val currentPkg = deviceController.getForegroundPackage()
+            val screenshotBase64 = if (useRemote && deviceController.isAccessibilityServiceEnabled()) {
+                deviceController.captureScreenshotForVision()
+            } else {
+                null
+            }
 
-            val decisionResult = askSingleDecision(settings, goal, screenPrompt, currentPkg, history)
+            val decisionResult = askSingleDecision(settings, goal, screenPrompt, currentPkg, history, screenshotBase64)
             val decision = decisionResult.getOrElse { err ->
-                val msg = "$brainLabel error: ${err.localizedMessage ?: "request failed"}"
-                stepsList.add(AgentStepItem(stepNum, "Model call failed", AgentStepStatus.FAILED, msg))
+                val replyLang = LanguageDetector.detect(goal, settings.voiceLanguage)
+                val convFallback = if (stepNum == 1) {
+                    HinglishAssistantBrain.respondConversational(
+                        raw = goal,
+                        engine = settings.activeEngine,
+                        batteryPercent = deviceController.snapshot.value.batteryPercent,
+                        replyLang = replyLang,
+                    )
+                } else null
+                val msg = convFallback ?: HinglishAssistantBrain.buildOfflineFallback(
+                    raw = goal,
+                    replyLang = replyLang,
+                    hasCloudKey = RemoteLlmClient.isConfigured(settings),
+                    hasLocalModel = hasAnyLocalModel(settings),
+                    cloudError = err.localizedMessage ?: "request failed",
+                    providerLabel = settings.llmProvider.label,
+                    modelId = RemoteLlmClient.effectiveModel(settings),
+                )
+                stepsList.add(AgentStepItem(stepNum, "Model call failed", AgentStepStatus.FAILED, err.localizedMessage ?: msg))
                 _runState.value = _runState.value.copy(isRunning = false, steps = stepsList.toList(), summary = msg)
-                return AgentOutcome(msg, actionLabel = brainLabel)
+                return AgentOutcome(msg, actionLabel = if (convFallback != null) "OFFLINE" else brainLabel)
+            }
+
+            // Dynamic self-planning: seed the live plan list on step 1 when the AI returns a plan
+            if (stepNum == 1 && decision.plan.size >= 2 && stepsList.isEmpty()) {
+                decision.plan.forEachIndexed { idx, label ->
+                    stepsList.add(
+                        AgentStepItem(
+                            index = idx + 1,
+                            title = label,
+                            status = AgentStepStatus.PENDING,
+                        ),
+                    )
+                }
+                _runState.value = _runState.value.copy(steps = stepsList.toList())
             }
 
             if (decision.action == "DONE" || decision.action == "NONE" || (decision.isDone && decision.action.isBlank())) {
                 finalReply = decision.reply.ifBlank { "Done." }
-                stepsList.add(AgentStepItem(stepNum, "Complete", AgentStepStatus.DONE, finalReply))
+                if (useRemote) {
+                    RemoteLlmClient.recordExternalTurn(goal, finalReply)
+                }
+                for (i in stepsList.indices) {
+                    if (stepsList[i].status == AgentStepStatus.PENDING || stepsList[i].status == AgentStepStatus.RUNNING) {
+                        stepsList[i] = stepsList[i].copy(status = AgentStepStatus.DONE)
+                    }
+                }
+                if (stepsList.isEmpty()) {
+                    stepsList.add(AgentStepItem(stepNum, "Complete", AgentStepStatus.DONE, finalReply))
+                }
                 _runState.value = _runState.value.copy(isRunning = false, steps = stepsList.toList(), summary = finalReply)
                 return AgentOutcome(finalReply, actionLabel = brainLabel.uppercase(Locale.ROOT))
             }
 
-            val runningItem = AgentStepItem(
-                index = stepNum,
-                title = formatDecisionTitle(decision),
-                status = AgentStepStatus.RUNNING,
-            )
-            stepsList.add(runningItem)
+            val planSlot = (stepNum - 1).takeIf { it in stepsList.indices && stepsList[it].status == AgentStepStatus.PENDING }
+            val runningItem = if (planSlot != null) {
+                stepsList[planSlot].copy(status = AgentStepStatus.RUNNING, title = formatDecisionTitle(decision))
+            } else {
+                AgentStepItem(
+                    index = stepsList.size + 1,
+                    title = formatDecisionTitle(decision),
+                    status = AgentStepStatus.RUNNING,
+                )
+            }
+            val activeIdx = if (planSlot != null) {
+                stepsList[planSlot] = runningItem
+                planSlot
+            } else {
+                stepsList.add(runningItem)
+                stepsList.lastIndex
+            }
             _runState.value = _runState.value.copy(steps = stepsList.toList())
             CursorAgentBus.emit(CursorAgentEvent.HudStatus(runningItem.title))
             onStepProgress(runningItem)
@@ -765,7 +868,7 @@ object AutonomousAgent {
                 (decision.action in setOf("CLICK_ID", "CLICK", "OPEN_APP") && afterSig.fingerprint == beforeSig.fingerprint)
             val traceTag = if (stepFailed) "REPLAN (no visible change / failed)" else "OK"
             history.add("Step $stepNum [$traceTag]: ${decision.action} (${decision.target.ifBlank { decision.text }.ifBlank { decision.nodeId?.toString().orEmpty() }}) -> ${outcome.reply}")
-            stepsList[stepsList.lastIndex] = runningItem.copy(
+            stepsList[activeIdx] = runningItem.copy(
                 status = when {
                     outcome.blocked -> AgentStepStatus.BLOCKED
                     stepFailed -> AgentStepStatus.FAILED
@@ -814,6 +917,7 @@ object AutonomousAgent {
         screenPrompt: String,
         currentPkg: String,
         history: List<String>,
+        screenshotBase64: String? = null,
     ): Result<AgentDecision> {
         return if (RemoteLlmClient.isConfigured(settings)) {
             RemoteLlmClient.decideNextStep(
@@ -823,6 +927,7 @@ object AutonomousAgent {
                 currentPackage = currentPkg,
                 historySteps = history,
                 language = settings.voiceLanguage,
+                screenshotBase64 = screenshotBase64,
             )
         } else {
             val loaded = LocalLlmEngine.ensureModelLoadedForRole(
@@ -860,6 +965,7 @@ object AutonomousAgent {
             val safe = decision.reply.ifBlank { "Theek hai bhai, koi app ya Google open nahi kar raha hoon." }
             return AgentOutcome(reply = safe, actionLabel = "CHAT")
         }
+        val replyLang = LanguageDetector.detect(originalGoal.ifBlank { decision.reply }, settings.voiceLanguage)
         val msg = when (actUpper) {
             "OPEN_APP" -> {
                 HinglishAssistantBrain.lastOpenedApp = decision.target
@@ -897,6 +1003,11 @@ object AutonomousAgent {
             "RINGER" -> deviceController.setRingerMode(decision.target.ifBlank { "NORMAL" }).getOrElse { "Ringer unavailable." }
             "MEDIA" -> deviceController.controlMedia(decision.target.ifBlank { "PLAY_PAUSE" })
             "BRIGHTNESS" -> deviceController.adjustBrightness(decision.target.ifBlank { "UP" })
+            "RAM_STATUS" -> deviceController.getRamReport(replyLang)
+            "STORAGE_STATUS" -> deviceController.getStorageReport(replyLang)
+            "DEVICE_INFO" -> deviceController.getDeviceInfoReport(replyLang)
+            "RECENT_DOWNLOADS" -> deviceController.openRecentDownloads(decision.target, replyLang)
+            "OPEN_SETTINGS" -> deviceController.openSettingsScreen(decision.target.ifBlank { "SETTINGS" })
             "WAIT" -> "Waiting for screen…"
             "READ_SCREEN" -> deviceController.readScreen()
             else -> decision.reply.ifBlank { "Done." }

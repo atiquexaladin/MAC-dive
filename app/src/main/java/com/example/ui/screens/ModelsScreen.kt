@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -53,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.draw.rotate
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -151,6 +158,7 @@ fun ModelsScreen(
     bottomPadding: PaddingValues,
 ) {
     var selectedRecFilter by remember { mutableStateOf<ModelRole?>(null) }
+    var showOfflineModels by remember { mutableStateOf(!com.example.core.RemoteLlmClient.isConfigured(settings)) }
     if (selectedRepoForFiles != null) {
         AlertDialog(
             onDismissRequest = onDismissRepoFiles,
@@ -273,27 +281,29 @@ fun ModelsScreen(
                 }
             }
 
-            item(key = "voice_pipeline_card") {
-                VoicePipelineCard(
-                    settings = settings,
-                    lastTiming = lastPipelineTiming,
-                    onSelectStt = onSelectSttEngine,
-                    onSelectActionMode = onSelectActionMode,
-                    onSelectTts = onSelectTtsEngine,
-                    onOpenOnlineAiSettings = onOpenOnlineAiSettings,
-                )
-            }
-
             item(key = "online_ai_shortcut") {
                 val isOnlineActive = com.example.core.RemoteLlmClient.isConfigured(settings)
                 val savedCount = com.example.data.local.LlmProviderPreset.entries.count {
                     it != com.example.data.local.LlmProviderPreset.LOCAL_ONLY && settings.hasSavedKeyFor(it)
                 }
+                val visionReady = isOnlineActive && accessibilityEnabled
+                val onlineBorder by animateColorAsState(
+                    targetValue = if (isOnlineActive) EmeraldGuard.copy(alpha = 0.65f) else CyanPrimary.copy(alpha = 0.5f),
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "online_ai_border",
+                )
                 MacDiveSurfaceCard(
-                    borderColor = if (isOnlineActive) EmeraldGuard.copy(alpha = 0.6f) else CyanPrimary.copy(alpha = 0.5f),
+                    borderColor = onlineBorder,
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier
+                            .animateContentSize(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioLowBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                            )
+                            .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
@@ -302,7 +312,7 @@ fun ModelsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Online AI (Gemini • ChatGPT • Claude+)",
+                                text = "Online AI Agent",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = TextPrimary,
                                 modifier = Modifier.weight(1f),
@@ -314,13 +324,26 @@ fun ModelsScreen(
                         }
                         Text(
                             text = if (isOnlineActive) {
-                                "Abhi ${settings.llmProvider.label} (${com.example.core.RemoteLlmClient.effectiveModel(settings)}) chal raha hai — local 0.5B GGUF use nahi hoga."
+                                "Sirf ${settings.llmProvider.label} (${com.example.core.RemoteLlmClient.effectiveModel(settings)}) chalega — no silent model switch. ${if (visionReady) "Live Screenshot Vision + Self-Planning ON." else "Live Vision ke liye Accessibility ON karein."}"
                             } else {
-                                "Super smart Hindi, Hinglish & English ke liye Gemini, ChatGPT, Claude, Groq, Perplexity, Mistral, Grok, DeepSeek ya OpenRouter API key lagayein."
+                                "Ek API key connect karein (Gemini, ChatGPT, Claude, Groq, etc.) — chat, multi-step planning, aur live screen vision sab online se auto-chalega."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
+                        if (isOnlineActive) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                StatusPillBadge(
+                                    label = if (visionReady) "VISION ON" else "VISION OFF",
+                                    color = if (visionReady) EmeraldLight else AmberTorch,
+                                )
+                                StatusPillBadge(label = "SELF-PLAN", color = CyanBright)
+                                StatusPillBadge(label = "EXACT MODEL", color = CyanBright)
+                            }
+                        }
                         Button(
                             onClick = onOpenOnlineAiSettings,
                             colors = ButtonDefaults.buttonColors(
@@ -342,10 +365,24 @@ fun ModelsScreen(
                 }
             }
 
+            item(key = "voice_pipeline_card") {
+                VoicePipelineCard(
+                    settings = settings,
+                    lastTiming = lastPipelineTiming,
+                    onSelectStt = onSelectSttEngine,
+                    onSelectActionMode = onSelectActionMode,
+                    onSelectTts = onSelectTtsEngine,
+                    onOpenOnlineAiSettings = onOpenOnlineAiSettings,
+                    onInstallOfflineVoice = onInstallHindiVoice,
+                )
+            }
+
             if (!modelStatusMessage.isNullOrBlank()) {
                 item(key = "status_banner") {
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
                         shape = RoundedCornerShape(14.dp),
                         color = CyanContainer,
                         border = BorderStroke(1.dp, CyanPrimary.copy(alpha = 0.5f)),
@@ -418,6 +455,66 @@ fun ModelsScreen(
                 }
             }
 
+            item(key = "offline_models_toggle") {
+                val chevronRotation by animateFloatAsState(
+                    targetValue = if (showOfflineModels) 180f else 0f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "offline_chevron",
+                )
+                val toggleBorder by animateColorAsState(
+                    targetValue = if (showOfflineModels) CyanPrimary.copy(alpha = 0.45f) else BorderSubtle,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "offline_toggle_border",
+                )
+                MacDiveSurfaceCard(borderColor = toggleBorder) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("toggle_offline_models_btn")
+                            .heightIn(min = 48.dp)
+                            .clickable { showOfflineModels = !showOfflineModels }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+                        ) {
+                            Text(
+                                text = "Offline Local Models (Optional)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = if (showOfflineModels) "Tap to hide .gguf & Hugging Face tools" else "Only needed if you want offline AI without internet",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StatusPillBadge(
+                                label = if (showOfflineModels) "HIDE" else "SHOW",
+                                color = if (showOfflineModels) CyanBright else TextSecondary,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ExpandMore,
+                                contentDescription = if (showOfflineModels) "Collapse offline models" else "Expand offline models",
+                                tint = if (showOfflineModels) CyanBright else TextSecondary,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .rotate(chevronRotation),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showOfflineModels) {
             item(key = "local_library") {
                 MacDiveSurfaceCard(borderColor = if (installedModels.isNotEmpty()) EmeraldGuard.copy(alpha = 0.45f) else BorderSubtle) {
                     Column(
@@ -908,6 +1005,7 @@ fun ModelsScreen(
                     }
                 }
             }
+            }
 
             item(key = "diagnostics") {
                 MacDiveSurfaceCard {
@@ -966,6 +1064,7 @@ fun ModelsScreen(
                 }
             }
 
+            if (showOfflineModels) {
             item(key = "active_label") {
                 Text(
                     "Bundled Zero-Lag Engines",
@@ -1235,6 +1334,7 @@ fun ModelsScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

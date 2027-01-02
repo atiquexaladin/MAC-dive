@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,10 +70,18 @@ fun VoicePipelineCard(
     onSelectActionMode: (ActionModePreset) -> Unit,
     onSelectTts: (TtsEnginePreset) -> Unit,
     onOpenOnlineAiSettings: () -> Unit,
+    onInstallOfflineVoice: () -> Unit = {},
 ) {
     MacDiveSurfaceCard(borderColor = CyanPrimary.copy(alpha = 0.48f)) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -198,17 +209,80 @@ fun VoicePipelineCard(
                 ) {
                     TtsEnginePreset.entries.forEach { preset ->
                         val selected = settings.ttsEngine == preset
-                        val keyReady = preset == TtsEnginePreset.OPENAI_TTS &&
-                            settings.hasSavedKeyFor(LlmProviderPreset.OPENAI)
+                        val ready = when (preset) {
+                            TtsEnginePreset.GEMINI_MALE_TTS -> settings.hasSavedKeyFor(LlmProviderPreset.GEMINI)
+                            TtsEnginePreset.OPENAI_TTS -> settings.hasSavedKeyFor(LlmProviderPreset.OPENAI)
+                            else -> false
+                        }
                         PipelineChip(
                             label = preset.label,
                             selected = selected,
-                            readyDot = keyReady,
+                            readyDot = ready,
                             accent = EmeraldLight,
                             tag = "tts_chip_${preset.id}",
                             onClick = { onSelectTts(preset) },
                         )
                     }
+                }
+                if (settings.ttsEngine.subtitle.isNotBlank()) {
+                    Text(
+                        text = settings.ttsEngine.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                    )
+                }
+                when (settings.ttsEngine) {
+                    TtsEnginePreset.GEMINI_MALE_TTS -> {
+                        if (!settings.hasSavedKeyFor(LlmProviderPreset.GEMINI)) {
+                            Text(
+                                text = "Tip: Gemini API key Settings mein save karein — tab tak offline deep male voice use hogi.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberTorch,
+                            )
+                        }
+                    }
+                    TtsEnginePreset.OPENAI_TTS -> {
+                        if (!settings.hasSavedKeyFor(LlmProviderPreset.OPENAI)) {
+                            Text(
+                                text = "Tip: ChatGPT (OpenAI) API key Settings mein save karein — tab tak offline deep male voice use hogi.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberTorch,
+                            )
+                        }
+                    }
+                    TtsEnginePreset.LOCAL_MALE_JARVIS -> {
+                        Row(
+                            modifier = Modifier
+                                .testTag("download_offline_male_voice_btn")
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CyanContainer)
+                                .border(1.dp, EmeraldLight.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                .clickable { onInstallOfflineVoice() }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "Download offline male voice pack",
+                                tint = EmeraldLight,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Download Offline Male Voice Pack",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldLight,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = "Note: Android ka official offline hi-IN/en-IN voice pack download hota hai; deep male pitch tuning auto-apply hoti hai.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                        )
+                    }
+                    else -> Unit
                 }
             }
 

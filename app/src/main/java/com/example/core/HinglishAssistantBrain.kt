@@ -238,7 +238,21 @@ object HinglishAssistantBrain {
         hasCloudKey: Boolean,
         hasLocalModel: Boolean,
         cloudError: String? = null,
+        providerLabel: String = "Cloud AI",
+        modelId: String = "",
     ): String {
+        val modelTag = if (modelId.isNotBlank()) " ($modelId)" else ""
+        if (hasCloudKey) {
+            val shortErr = cloudError?.trim()?.takeIf { it.isNotBlank() }?.take(120) ?: "no response"
+            return when (replyLang) {
+                ReplyLanguage.HINDI_DEVANAGARI ->
+                    "$providerLabel$modelTag से जवाब नहीं मिला ($shortErr)। इंटरनेट कनेक्शन और यही model/key जांचें।"
+                ReplyLanguage.ENGLISH ->
+                    "$providerLabel$modelTag didn't respond ($shortErr). Check your internet connection and API key."
+                ReplyLanguage.HINGLISH ->
+                    "$providerLabel$modelTag se response nahi mila ($shortErr). Internet connection aur API key check karein."
+            }
+        }
         val variants = when (replyLang) {
             ReplyLanguage.HINDI_DEVANAGARI -> listOf(
                 "यह सवाल अभी मेरे ऑफलाइन ज्ञान से बाहर है। गहरा जवाब पाने के लिए Settings में AI key जोड़ें या Models में छोटा .gguf मॉडल लोड करें — या फिर कोई फोन काम (RAM, Storage, YouTube, WhatsApp) बताएं।",
@@ -255,19 +269,7 @@ object HinglishAssistantBrain {
         }
         val nextIdx = (lastFallbackIndex + 1) % variants.size
         lastFallbackIndex = nextIdx
-        val base = variants[nextIdx]
-        return if (!cloudError.isNullOrBlank() && hasCloudKey) {
-            val shortErr = cloudError.take(90)
-            when (replyLang) {
-                ReplyLanguage.HINDI_DEVANAGARI -> "Cloud AI अभी जवाब नहीं दे सका ($shortErr)। $base"
-                ReplyLanguage.ENGLISH -> "Cloud AI was temporarily unavailable ($shortErr). $base"
-                ReplyLanguage.HINGLISH -> "Cloud AI se abhi response nahi mila ($shortErr). $base"
-            }
-        } else if (!hasCloudKey && !hasLocalModel) {
-            base
-        } else {
-            base
-        }
+        return variants[nextIdx]
     }
 
     /**

@@ -323,7 +323,7 @@ object CloudVoiceClient {
         text: String,
         apiKey: String,
         speed: Float = 1.0f,
-        voice: String = "nova",
+        voice: String = "onyx",
     ): Result<File> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("OpenAI API key missing for TTS."))
@@ -362,6 +362,124 @@ object CloudVoiceClient {
             conn.inputStream.use { input ->
                 outFile.outputStream().use { output -> input.copyTo(output) }
             }
+            Result.success(outFile)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * ElevenLabs-style deep male Hindi/Hinglish/English neural TTS using Gemini native audio
+     * (`gemini-2.5-flash-preview-tts` with prebuilt voice `Charon`). Works directly with the
+     * user's saved Gemini API key — zero extra SDKs or bloated native binaries.
+     */
+    suspend fun synthesizeGeminiMaleSpeech(
+        context: Context,
+        text: String,
+        apiKey: String,
+        voiceName: String = "Charon",
+    ): Result<File> = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Gemini API key missing for HD male TTS."))
+        }
+        val cleanText = text.trim().take(420)
+        if (cleanText.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Empty text for TTS."))
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$apiKey"
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+
+            val payload = JSONObject()
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(
+                                JSONObject().put("text", cleanText),
+                            ),
+                        ),
+                    ),
+                )
+                .put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("responseModalities", JSONArray().put("AUDIO"))
+                        .put(
+                            "speechConfig",
+                            JSONObject().put(
+                                "voiceConfig",
+                                JSONObject().put(
+                                    "prebuiltVoiceConfig",
+                                    JSONObject().put("voiceName", voiceName),
+                                ),
+                            ),
+                        ),
+                )
+
+            conn.outputStream.use { os ->
+                os.write(payload.toString().toByteArray(Charsets.UTF_8))
+                os.flush()
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }.orEmpty()
+            if (code !in 200..299) {
+                val msg = runCatching {
+                    JSONObject(body).optJSONObject("error")?.optString("message")
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP $code Gemini TTS error"
+                return@withContext Result.failure(IllegalStateException(msg))
+            }
+
+            val parts = JSONObject(body)
+                .optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+            var inlineObj: JSONObject? = null
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val cand = parts.optJSONObject(i)?.optJSONObject("inlineData")
+                    if (cand != null && cand.optString("data").isNotBlank()) {
+                        inlineObj = cand
+                        break
+                    }
+                }
+            }
+            if (inlineObj == null) {
+                return@withContext Result.failure(IllegalStateException("Gemini TTS ne audio return nahi kiya."))
+            }
+
+            val b64 = inlineObj.optString("data")
+            val mime = inlineObj.optString("mimeType", "audio/L16;rate=24000").lowercase()
+            val rawBytes = Base64.decode(b64, Base64.DEFAULT)
+            val audioBytes: ByteArray
+            val ext: String
+            if (mime.contains("wav")) {
+                audioBytes = rawBytes
+                ext = "wav"
+            } else if (mime.contains("mp3") || mime.contains("mpeg")) {
+                audioBytes = rawBytes
+                ext = "mp3"
+            } else {
+                val sampleRate = Regex("""rate=(\d+)""").find(mime)?.groupValues?.get(1)?.toIntOrNull() ?: 24_000
+                audioBytes = wrapPcmInWav(rawBytes, sampleRate = sampleRate, channels = 1, bitsPerSample = 16)
+                ext = "wav"
+            }
+
+            val outFile = File(context.cacheDir, "macdive_gemini_tts_${System.currentTimeMillis()}.$ext")
+            outFile.outputStream().use { it.write(audioBytes) }
             Result.success(outFile)
         } catch (t: Throwable) {
             Result.failure(t)

@@ -721,11 +721,48 @@ class VoiceManager(
         enabled: Boolean,
         ttsEngine: TtsEnginePreset = TtsEnginePreset.LOCAL_ANDROID,
         openAiApiKey: String = "",
+        geminiApiKey: String = "",
     ) {
         activeLanguage = language
         if (!enabled || ttsEngine == TtsEnginePreset.SILENT || text.isBlank()) {
             if (handsFreeSession && continuousEnabled) {
                 scheduleResume(550L)
+            }
+            return
+        }
+        if (ttsEngine == TtsEnginePreset.GEMINI_MALE_TTS && geminiApiKey.isNotBlank()) {
+            val spoken = HindiSpeechFormatter.formatForTts(text, language)
+            lastSpokenText = "$text $spoken"
+            lastSpokenAtMs = System.currentTimeMillis()
+            isTtsSpeaking = true
+            cancelScheduledResume()
+            voiceScope.launch {
+                val res = CloudVoiceClient.synthesizeGeminiMaleSpeech(
+                    context = context,
+                    text = spoken,
+                    apiKey = geminiApiKey,
+                    voiceName = "Charon",
+                )
+                res.fold(
+                    onSuccess = { wav ->
+                        CloudVoiceClient.playAudioFile(
+                            file = wav,
+                            onDone = {
+                                isTtsSpeaking = false
+                                lastSpokenAtMs = System.currentTimeMillis()
+                                if (handsFreeSession && continuousEnabled) scheduleResume(1200L)
+                            },
+                            onError = {
+                                isTtsSpeaking = false
+                                speakLocalAndroid(text, language, rate, preferMale = true)
+                            },
+                        )
+                    },
+                    onFailure = {
+                        isTtsSpeaking = false
+                        speakLocalAndroid(text, language, rate, preferMale = true)
+                    },
+                )
             }
             return
         }
@@ -741,6 +778,7 @@ class VoiceManager(
                     text = spoken,
                     apiKey = openAiApiKey,
                     speed = rate,
+                    voice = "onyx",
                 )
                 res.fold(
                     onSuccess = { mp3 ->
@@ -753,22 +791,30 @@ class VoiceManager(
                             },
                             onError = {
                                 isTtsSpeaking = false
-                                speakLocalAndroid(text, language, rate)
+                                speakLocalAndroid(text, language, rate, preferMale = true)
                             },
                         )
                     },
                     onFailure = {
                         isTtsSpeaking = false
-                        speakLocalAndroid(text, language, rate)
+                        speakLocalAndroid(text, language, rate, preferMale = true)
                     },
                 )
             }
             return
         }
-        speakLocalAndroid(text, language, rate)
+        val preferMale = ttsEngine == TtsEnginePreset.LOCAL_MALE_JARVIS ||
+            ttsEngine == TtsEnginePreset.GEMINI_MALE_TTS ||
+            ttsEngine == TtsEnginePreset.OPENAI_TTS
+        speakLocalAndroid(text, language, rate, preferMale = preferMale)
     }
 
-    private fun speakLocalAndroid(text: String, language: VoiceLanguage, rate: Float) {
+    private fun speakLocalAndroid(
+        text: String,
+        language: VoiceLanguage,
+        rate: Float,
+        preferMale: Boolean = false,
+    ) {
         if (!_state.value.ttsReady) {
             if (handsFreeSession && continuousEnabled) scheduleResume(550L)
             return
@@ -783,9 +829,14 @@ class VoiceManager(
             lastSpokenText = "$text $spoken"
             lastSpokenAtMs = System.currentTimeMillis()
             isTtsSpeaking = true
-            applyBestTtsVoice(tts, language)
-            tts.setPitch(1.0f)
-            tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
+            applyBestTtsVoice(tts, language, preferMale = preferMale)
+            if (preferMale) {
+                tts.setPitch(0.88f)
+                tts.setSpeechRate((rate * 0.94f).coerceIn(0.68f, 1.45f))
+            } else {
+                tts.setPitch(1.0f)
+                tts.setSpeechRate((rate * 0.96f).coerceIn(0.7f, 1.55f))
+            }
             val res = tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "macdive_reply_${System.currentTimeMillis()}")
             if (res == TextToSpeech.ERROR) {
                 isTtsSpeaking = false
@@ -919,14 +970,37 @@ class VoiceManager(
 
         /**
          * Selects the highest-quality natural Indian Hindi (hi-IN) voice for BOTH Hindi and Hinglish
-         * replies, prioritizing high-quality neural voices (QUALITY_HIGH / VERY_HIGH) so speech sounds
-         * smooth and human instead of robotic.
+         * replies, prioritizing high-quality neural voices (QUALITY_HIGH / VERY_HIGH). When
+         * [preferMale] is true, strongly prefers male neural voices (avoiding common female IDs).
          */
-        fun applyBestTtsVoice(tts: TextToSpeech, language: VoiceLanguage) {
+        fun applyBestTtsVoice(
+            tts: TextToSpeech,
+            language: VoiceLanguage,
+            preferMale: Boolean = false,
+        ) {
             val preferredTags = when (language) {
                 VoiceLanguage.HINDI, VoiceLanguage.AUTO_HINGLISH -> listOf("hi-IN", "en-IN", "en-US")
                 VoiceLanguage.ENGLISH_IN -> listOf("en-IN", "hi-IN", "en-US")
                 VoiceLanguage.ENGLISH_US -> listOf("en-US", "en-IN")
+            }
+            val maleHints = listOf(
+                "male", "hie", "hid", "hin-x-hi", "ene", "enc", "rishi", "daniel",
+                "aaron", "gordon", "alex", "thomas", "arthur", "charon", "end",
+            )
+            val femaleHints = listOf(
+                "female", "hia", "hib", "samantha", "veena", "lekha", "karen", "moira", "tessa",
+            )
+            fun maleScore(voice: Voice): Int {
+                val n = voice.name.lowercase(Locale.ROOT)
+                val feats = voice.features?.joinToString(" ")?.lowercase(Locale.ROOT).orEmpty()
+                val combined = "$n $feats"
+                val hasMale = maleHints.any { combined.contains(it) } && !combined.contains("female")
+                val hasFemale = femaleHints.any { combined.contains(it) }
+                return when {
+                    hasMale && !hasFemale -> 2
+                    !hasFemale -> 1
+                    else -> 0
+                }
             }
             for (tag in preferredTags) {
                 val locale = Locale.forLanguageTag(tag)
@@ -937,14 +1011,19 @@ class VoiceManager(
                         val candidates = tts.voices
                             ?.filter { it.locale.language == locale.language && it.locale.country == locale.country }
                             .orEmpty()
-                        val bestVoice = candidates
-                            .sortedWith(
-                                compareByDescending<Voice> { it.quality >= Voice.QUALITY_HIGH && !it.isNetworkConnectionRequired }
-                                    .thenByDescending { it.quality >= Voice.QUALITY_HIGH }
-                                    .thenBy { it.isNetworkConnectionRequired }
-                                    .thenByDescending { it.quality }
-                            )
-                            .firstOrNull()
+                        val comparator = if (preferMale) {
+                            compareByDescending<Voice> { maleScore(it) }
+                                .thenByDescending { it.quality >= Voice.QUALITY_HIGH && !it.isNetworkConnectionRequired }
+                                .thenByDescending { it.quality >= Voice.QUALITY_HIGH }
+                                .thenBy { it.isNetworkConnectionRequired }
+                                .thenByDescending { it.quality }
+                        } else {
+                            compareByDescending<Voice> { it.quality >= Voice.QUALITY_HIGH && !it.isNetworkConnectionRequired }
+                                .thenByDescending { it.quality >= Voice.QUALITY_HIGH }
+                                .thenBy { it.isNetworkConnectionRequired }
+                                .thenByDescending { it.quality }
+                        }
+                        val bestVoice = candidates.sortedWith(comparator).firstOrNull()
                         if (bestVoice != null) tts.voice = bestVoice
                     }
                     return

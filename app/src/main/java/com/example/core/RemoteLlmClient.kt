@@ -19,6 +19,7 @@ data class AgentDecision(
     val nodeId: Int? = null,
     val reply: String = "",
     val isDone: Boolean = false,
+    val plan: List<String> = emptyList(),
 )
 
 /**
@@ -30,15 +31,16 @@ data class AgentDecision(
  */
 object RemoteLlmClient {
 
-    private const val CONNECT_TIMEOUT_MS = 10_000
-    private const val READ_TIMEOUT_MS = 25_000
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 60_000
 
     private val VALID_ACTIONS = setOf(
         "OPEN_APP", "CLICK_ID", "CLICK", "TYPE", "SEARCH_YT", "SEARCH_WEB", "MAPS",
         "SCROLL_DOWN", "SCROLL_UP", "NEXT_REEL", "PREV_REEL",
         "BACK", "HOME", "RECENTS", "SCREENSHOT", "NOTIFICATIONS", "LOCK",
         "TORCH_ON", "TORCH_OFF", "VOLUME_UP", "VOLUME_DOWN", "RINGER",
-        "MEDIA", "BRIGHTNESS", "WAIT", "READ_SCREEN", "DONE", "NONE",
+        "MEDIA", "BRIGHTNESS", "RAM_STATUS", "STORAGE_STATUS", "DEVICE_INFO",
+        "RECENT_DOWNLOADS", "OPEN_SETTINGS", "WAIT", "READ_SCREEN", "DONE", "NONE",
     )
 
     private const val MAX_CHAT_HISTORY_MESSAGES = 14 // 7 user/assistant turns
@@ -50,25 +52,48 @@ object RemoteLlmClient {
         }
     }
 
-    fun isConfigured(settings: MacDiveSettings): Boolean {
-        if (settings.llmProvider == LlmProviderPreset.LOCAL_ONLY) return false
-        val primaryKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(settings.llmProvider))
-        if (effectiveBaseUrl(settings).isNotBlank() &&
-            effectiveModel(settings).isNotBlank() &&
-            (!settings.llmProvider.requiresApiKey || primaryKey.isNotBlank())
-        ) {
-            return true
-        }
-        // Any backup cloud provider with a stored key keeps the assistant alive
-        return LlmProviderPreset.entries.any { preset ->
-            preset != LlmProviderPreset.LOCAL_ONLY &&
-                preset.requiresApiKey &&
-                SecureKeyStore.decrypt(settings.encryptedKeyFor(preset)).isNotBlank()
+    fun recordExternalTurn(userText: String, assistantReply: String) {
+        val u = userText.trim()
+        val a = assistantReply.trim()
+        if (u.isEmpty() || a.isEmpty()) return
+        synchronized(chatHistory) {
+            chatHistory.addLast("user" to u)
+            chatHistory.addLast("assistant" to a)
+            while (chatHistory.size > MAX_CHAT_HISTORY_MESSAGES) {
+                chatHistory.removeFirst()
+            }
         }
     }
 
+    fun isConfigured(settings: MacDiveSettings): Boolean {
+        if (settings.llmProvider == LlmProviderPreset.LOCAL_ONLY) return false
+        val primaryKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(settings.llmProvider))
+        return effectiveBaseUrl(settings).isNotBlank() &&
+            effectiveModel(settings).isNotBlank() &&
+            (!settings.llmProvider.requiresApiKey || primaryKey.isNotBlank())
+    }
+
     fun effectiveBaseUrl(settings: MacDiveSettings): String =
-        settings.savedBaseUrlFor(settings.llmProvider).trim().ifBlank { settings.llmProvider.defaultBaseUrl }.trimEnd('/')
+        normalizeProviderBaseUrl(
+            settings.llmProvider,
+            settings.savedBaseUrlFor(settings.llmProvider).trim().ifBlank { settings.llmProvider.defaultBaseUrl },
+        )
+
+    fun normalizeProviderBaseUrl(provider: LlmProviderPreset, rawUrl: String): String {
+        val clean = rawUrl.trim().trimEnd('/')
+        if (clean.isBlank()) return provider.defaultBaseUrl.trimEnd('/')
+        if (provider == LlmProviderPreset.GEMINI) {
+            val lower = clean.lowercase()
+            // Fix common accidental base URL entry like "https://generativelanguage.googleapis.com"
+            if (lower == "https://generativelanguage.googleapis.com" ||
+                lower == "https://generativelanguage.googleapis.com/v1beta" ||
+                lower == "https://generativelanguage.googleapis.com/v1"
+            ) {
+                return "https://generativelanguage.googleapis.com/v1beta/openai"
+            }
+        }
+        return clean
+    }
 
     fun effectiveModel(settings: MacDiveSettings): String =
         settings.savedModelFor(settings.llmProvider).trim().ifBlank { settings.llmProvider.defaultModel }
@@ -103,6 +128,7 @@ object RemoteLlmClient {
         currentPackage: String,
         historySteps: List<String>,
         language: VoiceLanguage,
+        screenshotBase64: String? = null,
     ): Result<AgentDecision> = withContext(Dispatchers.IO) {
         val baseUrl = effectiveBaseUrl(settings)
         val model = effectiveModel(settings)
@@ -118,19 +144,29 @@ object RemoteLlmClient {
         val langRule = LanguageDetector.promptInstruction(replyLang)
         val memoryBlock = com.example.core.agent.MemoryAndHabitEngine.buildPromptContext(goal, maxEntries = 5)
         val memorySection = if (memoryBlock.isNotBlank()) "\nUser long-term memory:\n$memoryBlock" else ""
+        val visionHint = if (!screenshotBase64.isNullOrBlank()) {
+            "\n- A live screenshot of the user's current screen is attached. Visually inspect icons, buttons, popups, and labels together with the accessibility list."
+        } else {
+            ""
+        }
 
         val systemPrompt = """
-            You are MACdive, a sharp, friendly JARVIS-inspired autonomous Android AI assistant.
+            You are MACdive, a JARVIS-inspired self-planning autonomous Android AI assistant.
             Respond ONLY with ONE raw JSON object (no markdown, no HTML tags, no extra text).
-            Allowed action names: OPEN_APP, CLICK_ID, CLICK, TYPE, SEARCH_YT, SEARCH_WEB, MAPS, SCROLL_DOWN, SCROLL_UP, NEXT_REEL, PREV_REEL, BACK, HOME, RECENTS, SCREENSHOT, NOTIFICATIONS, LOCK, TORCH_ON, TORCH_OFF, VOLUME_UP, VOLUME_DOWN, RINGER, MEDIA, BRIGHTNESS, READ_SCREEN, WAIT, DONE, NONE.
-            Example for opening an app:
-            {"action":"OPEN_APP","nodeId":null,"target":"YouTube","text":"","reply":"YouTube khol raha hoon","done":false}
+            Allowed action names: OPEN_APP, CLICK_ID, CLICK, TYPE, SEARCH_YT, SEARCH_WEB, MAPS, SCROLL_DOWN, SCROLL_UP, NEXT_REEL, PREV_REEL, BACK, HOME, RECENTS, SCREENSHOT, NOTIFICATIONS, LOCK, TORCH_ON, TORCH_OFF, VOLUME_UP, VOLUME_DOWN, RINGER, MEDIA, BRIGHTNESS, RAM_STATUS, STORAGE_STATUS, DEVICE_INFO, RECENT_DOWNLOADS, OPEN_SETTINGS, READ_SCREEN, WAIT, DONE, NONE.
+            Example for a multi-step phone task (include a crisp 2-5 item "plan" array on the first step):
+            {"plan":["Open YouTube","Tap Search","Search technology videos"],"action":"OPEN_APP","nodeId":null,"target":"YouTube","text":"","reply":"YouTube khol raha hoon","done":false}
+            Example for checking live storage/RAM:
+            {"plan":["Check phone storage"],"action":"STORAGE_STATUS","nodeId":null,"target":"","text":"","reply":"Storage check kar raha hoon","done":true}
             Example for answering a normal question or finishing:
-            {"action":"DONE","nodeId":null,"target":"","text":"","reply":"Haan bhai, samajh gaya!","done":true}
-            Rules:
-            - Prefer CLICK_ID with the exact [n] integer from the screen list whenever a matching element is visible.
+            {"plan":[],"action":"DONE","nodeId":null,"target":"","text":"","reply":"Haan bhai, samajh gaya!","done":true}
+            Rules:$visionHint
+            - Prefer CLICK_ID with the exact [n] integer from the screen list whenever a matching element is visible; otherwise use CLICK with exact visible label text.
+            - For multi-step goals, decompose them into a short "plan" array on step 1, execute ONE step per turn, observe the updated screen, and dynamically replan if an action fails.
+            - Use RAM_STATUS, STORAGE_STATUS, DEVICE_INFO, or RECENT_DOWNLOADS when the user asks about their phone's live RAM, storage, specs, or downloaded files.
+            - Use OPEN_SETTINGS with target WIFI/BLUETOOTH/DISPLAY/SOUND/BATTERY/LOCATION/ACCESSIBILITY/SETTINGS when asked to open settings.
             - Use OPEN_APP ONLY if the user explicitly asked to open that app right now. NEVER open Google, Chrome, or YouTube unless explicitly requested.
-            - Use SEARCH_WEB ONLY if the user explicitly said "search ... on Google" / "Google pe search karo". For normal questions (weather, meaning, science, tech, history, math, facts, complaints, troubleshooting), ALWAYS use "action":"DONE","done":true and answer clearly in "reply" directly!
+            - Use SEARCH_WEB ONLY if the user explicitly said "search ... on Google" / "Google pe search karo". For normal questions (weather, meaning, science, tech, history, math, facts, complaints, troubleshooting, greetings, API status), ALWAYS use "action":"DONE","done":true and answer clearly in "reply" directly!
             - If a request is ambiguous, ask one brief clarifying question inside "reply" with "action":"DONE","done":true.
             - Never repeatedly introduce yourself. Avoid robotic lines like "I don't understand".
             - If the user is complaining, negating (e.g. "mat khol", "khud open ho raha hai"), or just chatting, ALWAYS use "action":"DONE","done":true and give a helpful, honest answer in "reply".
@@ -141,6 +177,7 @@ object RemoteLlmClient {
         """.trimIndent()
 
         val historyBlock = if (historySteps.isEmpty()) "None yet." else historySteps.takeLast(6).joinToString("\n")
+        val chatSnap = synchronized(chatHistory) { chatHistory.toList().takeLast(6) }
         val userPrompt = """
             Goal: $goal
             Current app: ${currentPackage.ifBlank { "unknown" }}
@@ -148,15 +185,17 @@ object RemoteLlmClient {
             $historyBlock
 
             Current screen elements:
-            ${screenPrompt.ifBlank { "(Screen content unavailable — answer with DONE unless the user explicitly commanded opening an app or searching)" }}
+            ${screenPrompt.ifBlank { "(Screen content unavailable — answer with DONE unless the user explicitly commanded opening an app, checking RAM/storage/downloads, or searching)" }}
         """.trimIndent()
 
         val rawResult = postWithFallback(
             settings = settings,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            maxTokens = 450,
+            maxTokens = 600,
             temperature = 0.25,
+            history = chatSnap,
+            imageBase64 = screenshotBase64,
         )
         rawResult.map { (raw, _) ->
             val dec = parseAgentDecision(raw)
@@ -233,8 +272,8 @@ object RemoteLlmClient {
     }
 
     /**
-     * Tries the user's selected provider first, then automatically falls back across any other
-     * configured online providers that have an API key stored in [SecureKeyStore].
+     * Calls ONLY the user's selected online provider and model — never silently switches
+     * to another provider or API key behind the user's back.
      */
     private fun postWithFallback(
         settings: MacDiveSettings,
@@ -243,49 +282,33 @@ object RemoteLlmClient {
         maxTokens: Int,
         temperature: Double,
         history: List<Pair<String, String>> = emptyList(),
+        imageBase64: String? = null,
     ): Result<Pair<String, String>> {
-        val candidates = buildList {
-            if (settings.llmProvider != LlmProviderPreset.LOCAL_ONLY) {
-                add(settings.llmProvider)
-            }
-            // Add any other saved-key cloud providers as silent resilience fallbacks
-            for (preset in LlmProviderPreset.entries) {
-                if (preset == LlmProviderPreset.LOCAL_ONLY || preset == settings.llmProvider) continue
-                if (!preset.requiresApiKey) continue
-                val key = SecureKeyStore.decrypt(settings.encryptedKeyFor(preset))
-                if (key.isNotBlank()) add(preset)
-            }
+        val provider = settings.llmProvider
+        if (provider == LlmProviderPreset.LOCAL_ONLY) {
+            return Result.failure(IllegalStateException("Koi online AI provider selected nahi hai."))
         }
-        if (candidates.isEmpty()) {
-            return Result.failure(IllegalStateException("Koi online AI API key configured nahi hai."))
+        val baseUrl = effectiveBaseUrl(settings)
+        val model = effectiveModel(settings)
+        val apiKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(provider))
+        if (baseUrl.isBlank() || model.isBlank()) {
+            return Result.failure(IllegalStateException("${provider.label} base URL ya model ID khali hai."))
         }
-        var lastError: Throwable? = null
-        for ((idx, provider) in candidates.withIndex()) {
-            val baseUrl = settings.savedBaseUrlFor(provider).trim().ifBlank { provider.defaultBaseUrl }.trimEnd('/')
-            val model = settings.savedModelFor(provider).trim().ifBlank { provider.defaultModel }
-            val apiKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(provider))
-            if (baseUrl.isBlank() || model.isBlank() || (provider.requiresApiKey && apiKey.isBlank())) {
-                continue
-            }
-            val res = postCompletion(
-                provider = provider,
-                baseUrl = baseUrl,
-                model = model,
-                apiKey = apiKey,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                maxTokens = maxTokens,
-                temperature = temperature,
-                history = history,
-            )
-            if (res.isSuccess) {
-                val text = res.getOrThrow()
-                val label = if (idx == 0) provider.label else "${provider.label} (fallback)"
-                return Result.success(text to label)
-            }
-            lastError = res.exceptionOrNull()
+        if (provider.requiresApiKey && apiKey.isBlank()) {
+            return Result.failure(IllegalStateException("${provider.label} API key saved nahi hai."))
         }
-        return Result.failure(lastError ?: IllegalStateException("All configured AI providers failed."))
+        return postCompletion(
+            provider = provider,
+            baseUrl = baseUrl,
+            model = model,
+            apiKey = apiKey,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxTokens = maxTokens,
+            temperature = temperature,
+            history = history,
+            imageBase64 = imageBase64,
+        ).map { text -> text to provider.label }
     }
 
     fun stripMarkupAndJson(raw: String): String {
@@ -333,6 +356,15 @@ object RemoteLlmClient {
                 val rawReply = obj.optString("reply", "").trim()
                 val cleanReply = stripMarkupAndJson(rawReply)
                 val done = obj.optBoolean("done", false) || validAction == "DONE" || validAction == "NONE"
+                val planArr = obj.optJSONArray("plan")
+                val planSteps = buildList {
+                    if (planArr != null) {
+                        for (i in 0 until minOf(planArr.length(), 6)) {
+                            val item = stripMarkupAndJson(planArr.optString(i, "")).take(60)
+                            if (item.isNotBlank()) add(item)
+                        }
+                    }
+                }
 
                 // Reject bogus action payloads containing HTML tags or pipe templates
                 val finalAction = if (
@@ -352,6 +384,7 @@ object RemoteLlmClient {
                         if (finalAction == "DONE") "Samajh gaya — boliye aur kya help karun?" else ""
                     },
                     isDone = done || finalAction == "DONE",
+                    plan = planSteps,
                 )
             }
         }
@@ -373,11 +406,182 @@ object RemoteLlmClient {
         maxTokens: Int,
         temperature: Double,
         history: List<Pair<String, String>> = emptyList(),
+        imageBase64: String? = null,
     ): Result<String> {
-        return if (provider == LlmProviderPreset.CLAUDE) {
-            postAnthropicMessages(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature, history)
-        } else {
-            postChatCompletion(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature, history)
+        return when (provider) {
+            LlmProviderPreset.CLAUDE ->
+                postAnthropicMessages(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature, history, imageBase64)
+            LlmProviderPreset.GEMINI ->
+                postGeminiStrict(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature, history, imageBase64)
+            else ->
+                postChatCompletion(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature, history, imageBase64)
+        }
+    }
+
+    /**
+     * Calls Google Gemini natively via `generateContent` using ONLY the exact model selected
+     * by the user (never silently switches to another Gemini model). If the native endpoint
+     * returns HTTP 400/404 for the same model, tries Google's OpenAI-compatible endpoint once
+     * with the EXACT same model ID.
+     */
+    private fun postGeminiStrict(
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        temperature: Double,
+        history: List<Pair<String, String>>,
+        imageBase64: String? = null,
+    ): Result<String> {
+        val isGoogleHost = baseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true)
+        if (!isGoogleHost) {
+            return postChatCompletion(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature, history, imageBase64)
+        }
+
+        val selectedModel = model.removePrefix("models/").trim()
+        if (selectedModel.isBlank()) {
+            return Result.failure(IllegalStateException("Gemini model ID khali hai — Settings mein model select karein."))
+        }
+
+        val nativeRes = postGeminiNative(
+            model = selectedModel,
+            apiKey = apiKey,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxTokens = maxTokens,
+            temperature = temperature,
+            history = history,
+            readTimeoutMs = READ_TIMEOUT_MS,
+            imageBase64 = imageBase64,
+        )
+        if (nativeRes.isSuccess) return nativeRes
+
+        val nativeErr = nativeRes.exceptionOrNull()
+        val msg = nativeErr?.localizedMessage.orEmpty().lowercase()
+        // If native endpoint returned 400/404, try the OpenAI-compat endpoint with the EXACT same model once
+        if (msg.contains("http 400") || msg.contains("http 404")) {
+            val compatRes = postChatCompletion(
+                baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+                model = selectedModel,
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = maxTokens,
+                temperature = temperature,
+                history = history,
+                imageBase64 = imageBase64,
+            )
+            if (compatRes.isSuccess) return compatRes
+            return Result.failure(compatRes.exceptionOrNull() ?: nativeErr ?: IllegalStateException("Gemini ($selectedModel) error."))
+        }
+        return Result.failure(nativeErr ?: IllegalStateException("Gemini ($selectedModel) se response nahi mila."))
+    }
+
+    private fun postGeminiNative(
+        model: String,
+        apiKey: String,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        temperature: Double,
+        history: List<Pair<String, String>>,
+        readTimeoutMs: Int,
+        imageBase64: String? = null,
+    ): Result<String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val cleanModel = model.substringAfterLast('/').trim()
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=$apiKey"
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = readTimeoutMs
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+
+            val contents = JSONArray()
+            for ((role, content) in history) {
+                val gRole = if (role == "assistant") "model" else "user"
+                contents.put(
+                    JSONObject()
+                        .put("role", gRole)
+                        .put("parts", JSONArray().put(JSONObject().put("text", content))),
+                )
+            }
+            val userParts = JSONArray().put(JSONObject().put("text", userPrompt))
+            if (!imageBase64.isNullOrBlank()) {
+                userParts.put(
+                    JSONObject().put(
+                        "inlineData",
+                        JSONObject()
+                            .put("mimeType", "image/jpeg")
+                            .put("data", imageBase64),
+                    ),
+                )
+            }
+            contents.put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", userParts),
+            )
+
+            val genConfig = JSONObject()
+                .put("temperature", temperature)
+                .put("maxOutputTokens", maxTokens)
+
+            val body = JSONObject()
+                .put("contents", contents)
+                .put(
+                    "systemInstruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
+                )
+                .put("generationConfig", genConfig)
+
+            conn.outputStream.use { os ->
+                os.write(body.toString().toByteArray(Charsets.UTF_8))
+                os.flush()
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = stream?.use { input ->
+                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+            }.orEmpty()
+
+            if (code !in 200..299) {
+                val errMsg = runCatching {
+                    JSONObject(responseText).optJSONObject("error")?.optString("message")
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP $code error"
+                return Result.failure(IllegalStateException("HTTP $code: $errMsg"))
+            }
+
+            val json = JSONObject(responseText)
+            val parts = json.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+            val text = buildString {
+                if (parts != null) {
+                    for (i in 0 until parts.length()) {
+                        val p = parts.optJSONObject(i) ?: continue
+                        // Skip internal thought summaries if returned separately
+                        if (p.optBoolean("thought", false)) continue
+                        append(p.optString("text", ""))
+                    }
+                }
+            }.trim()
+
+            if (text.isBlank()) {
+                return Result.failure(IllegalStateException("Gemini ($cleanModel) returned empty response."))
+            }
+            Result.success(text)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -390,6 +594,7 @@ object RemoteLlmClient {
         maxTokens: Int,
         temperature: Double,
         history: List<Pair<String, String>> = emptyList(),
+        imageBase64: String? = null,
     ): Result<String> {
         var conn: HttpURLConnection? = null
         return try {
@@ -416,7 +621,24 @@ object RemoteLlmClient {
             for ((role, content) in history) {
                 messages.put(JSONObject().put("role", role).put("content", content))
             }
-            messages.put(JSONObject().put("role", "user").put("content", userPrompt))
+            if (!imageBase64.isNullOrBlank()) {
+                val contentBlocks = JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("type", "image")
+                            .put(
+                                "source",
+                                JSONObject()
+                                    .put("type", "base64")
+                                    .put("media_type", "image/jpeg")
+                                    .put("data", imageBase64),
+                            ),
+                    )
+                    .put(JSONObject().put("type", "text").put("text", userPrompt))
+                messages.put(JSONObject().put("role", "user").put("content", contentBlocks))
+            } else {
+                messages.put(JSONObject().put("role", "user").put("content", userPrompt))
+            }
 
             val body = JSONObject()
                 .put("model", model)
@@ -544,6 +766,7 @@ object RemoteLlmClient {
         maxTokens: Int,
         temperature: Double,
         history: List<Pair<String, String>> = emptyList(),
+        imageBase64: String? = null,
     ): Result<String> {
         var conn: HttpURLConnection? = null
         return try {
@@ -574,7 +797,21 @@ object RemoteLlmClient {
             for ((role, content) in history) {
                 messages.put(JSONObject().put("role", role).put("content", content))
             }
-            messages.put(JSONObject().put("role", "user").put("content", userPrompt))
+            if (!imageBase64.isNullOrBlank()) {
+                val contentParts = JSONArray()
+                    .put(JSONObject().put("type", "text").put("text", userPrompt))
+                    .put(
+                        JSONObject()
+                            .put("type", "image_url")
+                            .put(
+                                "image_url",
+                                JSONObject().put("url", "data:image/jpeg;base64,$imageBase64"),
+                            ),
+                    )
+                messages.put(JSONObject().put("role", "user").put("content", contentParts))
+            } else {
+                messages.put(JSONObject().put("role", "user").put("content", userPrompt))
+            }
 
             val lowModel = model.lowercase()
             val isNewOpenAiReasoning = lowModel.startsWith("gpt-5") ||

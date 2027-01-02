@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -329,13 +333,30 @@ fun HomeScreen(
 
                 if (agentRunState.isRunning || agentRunState.steps.isNotEmpty()) {
                     item(key = "agent_plan") {
+                        val planBorder by animateColorAsState(
+                            targetValue = if (agentRunState.isRunning) CyanPrimary else BorderSubtle,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "agent_plan_border",
+                        )
+                        val planContainer by animateColorAsState(
+                            targetValue = if (agentRunState.isRunning) CyanContainer else SurfaceCard,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "agent_plan_container",
+                        )
                         MacDiveSurfaceCard(
-                            borderColor = if (agentRunState.isRunning) CyanPrimary else BorderSubtle,
-                            containerColor = if (agentRunState.isRunning) CyanContainer else SurfaceCard,
+                            borderColor = planBorder,
+                            containerColor = planContainer,
                             modifier = Modifier.fillMaxWidth().testTag("agent_plan_card"),
                         ) {
                             Column(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier
+                                    .animateContentSize(
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                    )
+                                    .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
@@ -432,13 +453,25 @@ fun HomeScreen(
                 }
 
                 item(key = "cursor_agent_card") {
+                    val cursorBorder by animateColorAsState(
+                        targetValue = if (orbRunning) CyanPrimary.copy(alpha = 0.65f) else BorderSubtle,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "cursor_card_border",
+                    )
+                    val cursorContainer by animateColorAsState(
+                        targetValue = if (orbRunning) CyanContainer else SurfaceCard,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "cursor_card_container",
+                    )
                     MacDiveSurfaceCard(
-                        borderColor = if (orbRunning) CyanPrimary.copy(alpha = 0.65f) else BorderSubtle,
-                        containerColor = if (orbRunning) CyanContainer else SurfaceCard,
+                        borderColor = cursorBorder,
+                        containerColor = cursorContainer,
                         modifier = Modifier.fillMaxWidth().testTag("live_cursor_card"),
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier
+                                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                                .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(

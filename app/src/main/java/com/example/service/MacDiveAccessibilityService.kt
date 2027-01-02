@@ -2,16 +2,23 @@ package com.example.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 import com.example.core.CursorAgentBus
 import com.example.core.CursorAgentEvent
 import com.example.core.GuardRuntimeState
@@ -225,6 +232,68 @@ class MacDiveAccessibilityService : AccessibilityService() {
             depth++
         }
         return null
+    }
+
+    /**
+     * Captures a compact downscaled JPEG screenshot of the current screen on Android 11+ (API 30+)
+     * for multimodal screen understanding. Always returns null while Banking Guard
+     * is protecting a banking/UPI/PIN screen so sensitive pixels never leave the device.
+     */
+    suspend fun captureScreenshotBase64(maxWidth: Int = 720, jpegQuality: Int = 62): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (isGuardBlocking()) return null
+        val executor = Executors.newSingleThreadExecutor()
+        return try {
+            suspendCancellableCoroutine { cont ->
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    executor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val encoded = runCatching {
+                                if (isGuardBlocking()) return@runCatching null
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(
+                                    screenshot.hardwareBuffer,
+                                    screenshot.colorSpace,
+                                ) ?: return@runCatching null
+                                val soft = try {
+                                    hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                } finally {
+                                    hwBitmap.recycle()
+                                    runCatching { screenshot.hardwareBuffer.close() }
+                                }
+                                if (soft == null) return@runCatching null
+                                val scaled = if (soft.width > maxWidth) {
+                                    val ratio = maxWidth.toFloat() / soft.width.toFloat()
+                                    val targetH = (soft.height * ratio).toInt().coerceAtLeast(1)
+                                    val s = Bitmap.createScaledBitmap(soft, maxWidth, targetH, true)
+                                    if (s !== soft) soft.recycle()
+                                    s
+                                } else {
+                                    soft
+                                }
+                                try {
+                                    val baos = ByteArrayOutputStream(64 * 1024)
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(40, 85), baos)
+                                    Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                                } finally {
+                                    scaled.recycle()
+                                }
+                            }.getOrNull()
+                            if (cont.isActive) cont.resume(encoded)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    },
+                )
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            executor.shutdown()
+        }
     }
 
     /**

@@ -6,6 +6,7 @@ import com.example.core.HinglishTransliterator
 import com.example.core.LanguageDetector
 import com.example.core.ParsedCommand
 import com.example.core.PrivacyRedactor
+import com.example.core.RemoteLlmClient
 import com.example.core.ReplyLanguage
 import com.example.core.agent.ActionVerifier
 import com.example.core.agent.ApprovedAction
@@ -13,7 +14,9 @@ import com.example.core.agent.ConversationContext
 import com.example.core.agent.MemoryAndHabitEngine
 import com.example.core.agent.PlannedStep
 import com.example.core.agent.ScreenSignature
+import com.example.data.local.LlmProviderPreset
 import com.example.data.local.ParserEngine
+import com.example.data.local.TtsEnginePreset
 import com.example.data.local.VoiceLanguage
 import com.example.voice.VoiceManager
 import org.junit.Assert.assertEquals
@@ -219,5 +222,48 @@ class MacDiveAiAssistantTest {
 
         val failedExec = ActionVerifier.verifyStep(step, before, afterSame, executionReportedOk = false)
         assertFalse(failedExec.verified)
+    }
+
+    @Test
+    fun geminiBaseUrlNormalizationFixesBareGoogleApiHost() {
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            RemoteLlmClient.normalizeProviderBaseUrl(LlmProviderPreset.GEMINI, "https://generativelanguage.googleapis.com"),
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            RemoteLlmClient.normalizeProviderBaseUrl(LlmProviderPreset.GEMINI, "https://generativelanguage.googleapis.com/v1beta/"),
+        )
+        assertEquals(
+            "https://custom-proxy.example/v1",
+            RemoteLlmClient.normalizeProviderBaseUrl(LlmProviderPreset.GEMINI, "https://custom-proxy.example/v1/"),
+        )
+    }
+
+    @Test
+    fun cloudErrorFallbackNeverAsksForApiKeyWhenKeyIsAlreadySaved() {
+        val msg = HinglishAssistantBrain.buildOfflineFallback(
+            raw = "Bhai weather kaisa hai?",
+            replyLang = ReplyLanguage.HINGLISH,
+            hasCloudKey = true,
+            hasLocalModel = false,
+            cloudError = "timeout",
+            providerLabel = "Gemini",
+            modelId = "gemini-helium",
+        )
+        assertFalse("Should not tell user to add API key: $msg", msg.contains("API key daal do", ignoreCase = true))
+        assertFalse("Should not push another model: $msg", msg.contains("gemini-3.8-flash", ignoreCase = true))
+        assertTrue("Expected provider name in '$msg'", msg.contains("Gemini"))
+        assertTrue("Expected model id in '$msg'", msg.contains("gemini-helium"))
+        assertTrue("Expected error detail in '$msg'", msg.contains("timeout", ignoreCase = true))
+    }
+
+    @Test
+    fun maleTtsPresetsRoundTripCorrectly() {
+        assertEquals(TtsEnginePreset.GEMINI_MALE_TTS, TtsEnginePreset.fromId("GEMINI_MALE_TTS"))
+        assertEquals(TtsEnginePreset.LOCAL_MALE_JARVIS, TtsEnginePreset.fromId("LOCAL_MALE_JARVIS"))
+        assertEquals(TtsEnginePreset.OPENAI_TTS, TtsEnginePreset.fromId("OPENAI_TTS"))
+        assertTrue(TtsEnginePreset.GEMINI_MALE_TTS.subtitle.contains("male", ignoreCase = true))
+        assertTrue(TtsEnginePreset.LOCAL_MALE_JARVIS.subtitle.contains("male", ignoreCase = true))
     }
 }
