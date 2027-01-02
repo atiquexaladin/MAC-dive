@@ -561,6 +561,7 @@ class DeviceController(private val context: Context) {
                 CursorAgentBus.emit(CursorAgentEvent.HudStatus("Clicking ${resolved.label}…"))
                 if (service.findAndClickVisibleAppIcon(cleanQuery, resolved.label)) {
                     delay(380L)
+                    com.example.core.agent.MemoryAndHabitEngine.recordAppLaunch(resolved.label)
                     return "${resolved.label} icon pe click kar diya!"
                 }
             }
@@ -579,6 +580,7 @@ class DeviceController(private val context: Context) {
                 // Quick check on Page 0 / Dock first
                 if (service.findAndClickVisibleAppIcon(cleanQuery, resolved.label)) {
                     delay(380L)
+                    com.example.core.agent.MemoryAndHabitEngine.recordAppLaunch(resolved.label)
                     return "${resolved.label} Home pe mil gaya — click kar diya!"
                 }
 
@@ -605,6 +607,7 @@ class DeviceController(private val context: Context) {
                     }
                     if (service.findAndClickVisibleAppIcon(cleanQuery, resolved.label)) {
                         delay(380L)
+                        com.example.core.agent.MemoryAndHabitEngine.recordAppLaunch(resolved.label)
                         return "${resolved.label} icon mil gaya — click kar diya!"
                     }
                 } else {
@@ -623,6 +626,7 @@ class DeviceController(private val context: Context) {
                         PhoneMapStore.recordPageSnapshot(pageIndex = page, items = service.scanVisibleLauncherIcons())
                         if (service.findAndClickVisibleAppIcon(cleanQuery, resolved.label)) {
                             delay(380L)
+                            com.example.core.agent.MemoryAndHabitEngine.recordAppLaunch(resolved.label)
                             return "${resolved.label} page ${page + 1} pe mil gaya — yaad kar liya aur click kar diya!"
                         }
                     }
@@ -635,6 +639,7 @@ class DeviceController(private val context: Context) {
             val launch = context.packageManager.getLaunchIntentForPackage(resolved.packageName)
             if (launch != null && openIntentSafe(launch)) {
                 CursorAgentBus.emit(CursorAgentEvent.HudStatus("Opening ${resolved.label}…"))
+                com.example.core.agent.MemoryAndHabitEngine.recordAppLaunch(resolved.label)
                 return "${resolved.label} khol raha hoon."
             }
         }
@@ -1064,6 +1069,79 @@ class DeviceController(private val context: Context) {
         } else {
             "This Android version doesn't allow the $actionName action."
         }
+    }
+
+    /**
+     * Opens a pre-filled Android Calendar event screen (requires ZERO runtime Calendar permission).
+     */
+    fun createCalendarEvent(title: String, description: String = ""): String {
+        val cleanTitle = title.trim().ifBlank { "MACdive Event" }
+        val startMs = System.currentTimeMillis() + 60 * 60_000L
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = android.provider.CalendarContract.Events.CONTENT_URI
+            putExtra(android.provider.CalendarContract.Events.TITLE, cleanTitle)
+            if (description.isNotBlank()) {
+                putExtra(android.provider.CalendarContract.Events.DESCRIPTION, description)
+            }
+            putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMs)
+            putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, startMs + 60 * 60_000L)
+        }
+        return if (openIntentSafe(intent)) {
+            "Calendar mein \"$cleanTitle\" event open kar diya — bas Save dabao!"
+        } else {
+            "Is phone par Calendar app nahi mila."
+        }
+    }
+
+    /**
+     * Extracts visible screen text from Accessibility (with automatic banking/sensitive guard)
+     * and persists a clean note inside Tier 2 Long-Term Memory.
+     */
+    fun saveCurrentScreenNote(): String {
+        if (GuardRuntimeState.bankingGuardEnabled && GuardRuntimeState.activeProtectedPackage.value != null) {
+            return "Blocked: protected banking/UPI app screen save nahi kiya ja sakta."
+        }
+        val service = MacDiveAccessibilityService.instance
+            ?: return "Screen note save karne ke liye Accessibility Service enable karein."
+        val snap = service.captureScreenSnapshot(20)
+        val rawSummary = snap.elements
+            .map { it.label }
+            .filter { it.length >= 2 }
+            .distinct()
+            .take(10)
+            .joinToString(" • ")
+            .take(240)
+        if (rawSummary.isBlank()) {
+            return "Is screen par save karne layak text nahi mila."
+        }
+        val entry = com.example.core.agent.MemoryAndHabitEngine.rememberFact(
+            rawText = "[${snap.packageName.substringAfterLast('.')}] $rawSummary",
+            category = "SCREEN_NOTE",
+        )
+        return if (entry != null) {
+            "Screen note save ho gaya: \"${entry.text.take(90)}\""
+        } else {
+            "Screen note save nahi ho paya."
+        }
+    }
+
+    /**
+     * Generates a crisp live Morning / Daily Briefing from real phone status, saved memories,
+     * and learned routines (zero fake data).
+     */
+    fun buildMorningBriefing(): String {
+        refreshSnapshot()
+        val snap = _snapshot.value
+        val timeFmt = java.text.SimpleDateFormat("EEEE, dd MMM • hh:mm a", Locale.getDefault()).format(java.util.Date())
+        val memCount = com.example.core.agent.MemoryAndHabitEngine.memories.value.size
+        val topRoutine = com.example.core.agent.MemoryAndHabitEngine.routines.value.firstOrNull()
+        val routineLine = if (topRoutine != null) {
+            " Top habit: ${topRoutine.label} (${topRoutine.timeHint})."
+        } else {
+            ""
+        }
+        val memLine = if (memCount > 0) " $memCount saved memory notes ready hain." else ""
+        return "Aaj ka brief: $timeFmt. Battery ${snap.batteryPercent}%${if (snap.isCharging) " (charging)" else ""}.$memLine$routineLine Bolo aaj kya kaam start karein?"
     }
 
     fun openIntentSafe(intent: Intent): Boolean {

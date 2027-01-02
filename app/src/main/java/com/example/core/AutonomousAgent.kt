@@ -9,6 +9,7 @@ import com.example.core.agent.ExecutionTelemetry
 import com.example.core.agent.ExecutionTraceEntry
 import com.example.core.agent.HinglishIntentEngine
 import com.example.core.agent.IntentType
+import com.example.core.agent.MemoryAndHabitEngine
 import com.example.core.agent.StructuredIntent
 import com.example.data.local.MacDiveSettings
 import com.example.data.local.ParserEngine
@@ -109,10 +110,15 @@ object AutonomousAgent {
 
     private fun isCasualChat(text: String): Boolean {
         val l = text.lowercase(Locale.ROOT)
-        val actionKeywords = Regex(
-            """(?i)\b(open|khol|kholo|click|tap|daba|dabao|type|likh|likho|scroll|swipe|back|home|screenshot|torch|flash|volume|awaaz|brightness|alarm|timer|call|sms|whatsapp|search|dhund|play|bajao|pause|next|previous|scan|map|setting)\b"""
+        // Open-ended questions, complaints, advice, and writing requests ALWAYS go to the real AI
+        // (even if they casually mention words like "whatsapp", "home", "play", "likh", "time", or "battery").
+        if (CommandParser.isGeneralQuestionOrAdvice(l) || CommandParser.isComplaintOrNegationPhrase(l) || l.contains("?")) {
+            return true
+        }
+        val explicitPhoneAction = Regex(
+            """(?i)\b(open|khol|kholo|click|tap|daba|dabao|scroll|swipe|screenshot|torch|flashlight|volume\s+up|volume\s+down|brightness|alarm|timer|call\s+|dial\s+|sms\s+|scan\s+phone|read\s+screen|go\s+back|go\s+home|next\s+reel|prev\s+reel|previous\s+reel)\b"""
         )
-        return !actionKeywords.containsMatchIn(l)
+        return !explicitPhoneAction.containsMatchIn(l)
     }
 
     private fun hasAnyLocalModel(settings: MacDiveSettings): Boolean =
@@ -276,34 +282,41 @@ object AutonomousAgent {
             }
         }
 
-        // 4. Instant conversational / math / unit conversion check
-        val conv = HinglishAssistantBrain.respondConversational(
-            raw = trimmed,
-            engine = settings.activeEngine,
-            batteryPercent = deviceController.snapshot.value.batteryPercent,
-        )
-        if (conv != null) {
-            return AgentOutcome(reply = conv, actionLabel = settings.activeEngine.shortLabel.uppercase(Locale.ROOT))
-        }
-
-        // 5. Route casual conversation cleanly to the active Online AI OR Talk Local GGUF
-        //    (NEVER dump casual chat into the tiny Action JSON model!)
+        // 4. Route conversation, questions, jokes, advice, writing & follow-ups directly to the
+        //    REAL active AI (Gemini/ChatGPT/Claude/Grok/etc. or Local GGUF) with multi-turn memory!
+        //    Only fall back to hardcoded HinglishAssistantBrain canned strings when NO AI is connected.
         val hasRemote = RemoteLlmClient.isConfigured(settings)
         val hasLocal = hasAnyLocalModel(settings)
         val casual = isCasualChat(trimmed)
 
+        if (casual && !hasRemote && !hasLocal) {
+            val conv = HinglishAssistantBrain.respondConversational(
+                raw = trimmed,
+                engine = settings.activeEngine,
+                batteryPercent = deviceController.snapshot.value.batteryPercent,
+            )
+            if (conv != null) {
+                return AgentOutcome(reply = conv, actionLabel = settings.activeEngine.shortLabel.uppercase(Locale.ROOT))
+            }
+        }
+
+        // 3b. Built-in Memory, Screen Note, Calendar Event & Morning Briefing commands
+        handleMemoryAndRoutineCommands(trimmed, deviceController)?.let { return it }
+
         if (casual && hasRemote) {
             val screen = deviceController.captureScreenPrompt(20)
-            val res = RemoteLlmClient.chatReply(
+            val res = RemoteLlmClient.chatReplyWithProvider(
                 settings = settings,
                 userText = trimmed,
                 screenPrompt = screen,
                 language = settings.voiceLanguage,
             )
             return res.fold(
-                onSuccess = { replyText ->
-                    val clean = replyText.ifBlank { "Haan bhai, boliye aur kya madad karun?" }
-                    AgentOutcome(reply = clean, actionLabel = settings.llmProvider.label.uppercase(Locale.ROOT))
+                onSuccess = { (replyText, usedLabel) ->
+                    val clean = replyText.ifBlank {
+                        "Model se empty jawab aaya — ek baar model ID/settings check karein ya dobara poochein."
+                    }
+                    AgentOutcome(reply = clean, actionLabel = usedLabel.uppercase(Locale.ROOT))
                 },
                 onFailure = { err ->
                     AgentOutcome(
@@ -494,6 +507,7 @@ object AutonomousAgent {
                 val verified = ActionVerifier.verifyStep(step, before, after, expectedPackage = null, executionReportedOk = !msg.contains("nahi mila", ignoreCase = true))
                 if (verified.verified || after.packageName.isNotBlank() && after.packageName != before.packageName) {
                     context.recordAppOpened(intent.targetApp, after.packageName.ifBlank { pkg })
+                    MemoryAndHabitEngine.recordAppLaunch(intent.targetApp)
                     HinglishAssistantBrain.lastOpenedApp = intent.targetApp
                     stateMachine.transitionTo(AgentTaskState.COMPLETED, verified.reason)
                     AgentOutcome(msg, actionLabel = "APP", taskState = AgentTaskState.COMPLETED)
@@ -503,6 +517,9 @@ object AutonomousAgent {
                 }
             }
             IntentType.CONVERSATION -> {
+                if (intent.normalizedText.lowercase(Locale.ROOT) in setOf("reset", "context reset", "nayi baat", "bhool jao", "start fresh")) {
+                    RemoteLlmClient.clearChatHistory()
+                }
                 stateMachine.transitionTo(AgentTaskState.COMPLETED, "Context reply")
                 AgentOutcome(intent.messageContent, actionLabel = "CONTEXT")
             }
@@ -630,10 +647,20 @@ object AutonomousAgent {
             CursorAgentBus.emit(CursorAgentEvent.HudStatus(runningItem.title))
             onStepProgress(runningItem)
 
+            val beforeSig = deviceController.captureScreenSignature()
             val outcome = executeDecision(decision, settings, deviceController, goal)
-            history.add("Step $stepNum: ${decision.action} (${decision.target.ifBlank { decision.text }.ifBlank { decision.nodeId?.toString().orEmpty() }}) -> ${outcome.reply}")
+            val afterSig = deviceController.captureScreenSignature()
+            val stepFailed = outcome.reply.contains("not found", ignoreCase = true) ||
+                outcome.reply.contains("nahi mila", ignoreCase = true) ||
+                (decision.action in setOf("CLICK_ID", "CLICK", "OPEN_APP") && afterSig.fingerprint == beforeSig.fingerprint)
+            val traceTag = if (stepFailed) "REPLAN (no visible change / failed)" else "OK"
+            history.add("Step $stepNum [$traceTag]: ${decision.action} (${decision.target.ifBlank { decision.text }.ifBlank { decision.nodeId?.toString().orEmpty() }}) -> ${outcome.reply}")
             stepsList[stepsList.lastIndex] = runningItem.copy(
-                status = if (outcome.blocked) AgentStepStatus.BLOCKED else AgentStepStatus.DONE,
+                status = when {
+                    outcome.blocked -> AgentStepStatus.BLOCKED
+                    stepFailed -> AgentStepStatus.FAILED
+                    else -> AgentStepStatus.DONE
+                },
                 detail = outcome.reply,
             )
             _runState.value = _runState.value.copy(steps = stepsList.toList())
@@ -642,6 +669,11 @@ object AutonomousAgent {
             if (outcome.blocked || decision.isDone) {
                 _runState.value = _runState.value.copy(isRunning = false, summary = finalReply)
                 return AgentOutcome(finalReply, blocked = outcome.blocked, actionLabel = brainLabel.uppercase(Locale.ROOT))
+            }
+            if (stepFailed && history.count { it.contains("[REPLAN") } >= 2) {
+                val stopMsg = "Do baar try karne ke baad bhi screen change nahi hua — batao kaise aage badhun?"
+                _runState.value = _runState.value.copy(isRunning = false, summary = stopMsg)
+                return AgentOutcome(stopMsg, actionLabel = "REPLAN")
             }
 
             // Wait for app/UI state transition before re-observing
@@ -837,5 +869,107 @@ object AutonomousAgent {
         "MEDIA" -> "Media ${d.target.lowercase(Locale.ROOT)}"
         "BRIGHTNESS" -> "Brightness ${d.target}"
         else -> d.action.replace('_', ' ').lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
+    }
+
+    internal fun handleMemoryAndRoutineCommands(
+        trimmed: String,
+        deviceController: DeviceController,
+    ): AgentOutcome? {
+        val lower = trimmed.lowercase(Locale.ROOT).trim().trimEnd('.', '!', '?')
+        if (lower.isEmpty()) return null
+
+        // 1. Save visible screen as a note in Tier 2 Long-Term Memory
+        val screenNoteTriggers = listOf(
+            "screen yaad rakh",
+            "ye screen yaad",
+            "yeh screen yaad",
+            "screen save karo",
+            "screen save kar",
+            "save this screen",
+            "save screen",
+            "screen note",
+            "isko note karo",
+        )
+        if (screenNoteTriggers.any { lower.contains(it) }) {
+            val reply = deviceController.saveCurrentScreenNote()
+            return AgentOutcome(reply = reply, actionLabel = "MEMORY")
+        }
+
+        // 2. Daily / Morning Briefing
+        val briefingTriggers = listOf(
+            "morning briefing",
+            "morning brief",
+            "daily briefing",
+            "daily brief",
+            "aaj ka brief",
+            "good morning brief",
+        )
+        if (briefingTriggers.any { lower.contains(it) }) {
+            val reply = deviceController.buildMorningBriefing()
+            return AgentOutcome(reply = reply, actionLabel = "BRIEFING")
+        }
+
+        // 3. Recall saved memories
+        val recallTriggers = listOf(
+            "meri yaadein",
+            "what do you remember",
+            "saved memory",
+            "saved memories",
+            "show memories",
+            "show memory",
+            "kya yaad hai",
+            "mere notes",
+        )
+        if (recallTriggers.any { lower.contains(it) }) {
+            val list = MemoryAndHabitEngine.memories.value
+            val reply = if (list.isEmpty()) {
+                "Abhi koi memory save nahi hai. Bolo \"yaad rakh ...\" ya \"screen yaad rakh\"."
+            } else {
+                val preview = list.take(5).mapIndexed { i, e -> "${i + 1}. ${e.text}" }.joinToString("\n")
+                "Saved memories (${list.size}):\n$preview"
+            }
+            return AgentOutcome(reply = reply, actionLabel = "MEMORY")
+        }
+
+        // 4. Remember a fact / preference
+        val rememberRegex = Regex(
+            """^(?:yaad\s+rakhna|yaad\s+rakh|remember\s+that|remember|save\s+note|note\s+save\s+karo|memory\s+mein\s+save\s+karo)\s+(?:ki\s+|ke\s+)?(.+)$""",
+            RegexOption.IGNORE_CASE,
+        )
+        rememberRegex.find(trimmed.trim())?.let { match ->
+            val rawFact = match.groupValues[1].trim().trimEnd('.', '!')
+            if (rawFact.length >= 3) {
+                val saved = MemoryAndHabitEngine.rememberFact(rawFact, category = "FACT")
+                val reply = if (saved != null) {
+                    "Yaad rakh liya: \"${saved.text}\""
+                } else {
+                    "Ye note save nahi ho paya — thoda clear bolo."
+                }
+                return AgentOutcome(reply = reply, actionLabel = "MEMORY")
+            }
+        }
+
+        // 5. Create Calendar event via zero-permission Android Calendar intent
+        val calendarPrefixes = listOf(
+            "calendar event ",
+            "add event ",
+            "create event ",
+            "meeting add karo ",
+            "event banao ",
+            "calendar mein ",
+            "calendar pe ",
+        )
+        val matchedPrefix = calendarPrefixes.firstOrNull { lower.startsWith(it) }
+        if (matchedPrefix != null) {
+            val title = trimmed.trim()
+                .drop(matchedPrefix.length)
+                .replace(Regex("""\s+(?:add\s+karo|banao|save\s+karo|daal\s+do|set\s+karo)$""", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .trimEnd('.', '!')
+            val reply = deviceController.createCalendarEvent(title.ifBlank { "MACdive Event" })
+            return AgentOutcome(reply = reply, actionLabel = "CALENDAR")
+        }
+
+        return null
     }
 }

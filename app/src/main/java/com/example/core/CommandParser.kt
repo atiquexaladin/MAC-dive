@@ -67,10 +67,12 @@ object CommandParser {
         // 1b. Detect complaints, negations, or meta-questions about unwanted actions
         //     (e.g. "google kyun open ho raha hai", "google mat khol", "still yaar google khul raha").
         val isComplaintOrNegation = isComplaintOrNegationPhrase(lower)
+        val isGeneralAiQuestion = isGeneralQuestionOrAdvice(lower)
 
-        // 2. Help / What can you do
+        // 2. Help / What can you do (only for explicit assistant-help queries, NOT "mujhe essay mein madad chahiye")
         if (lower == "help" || lower.contains("kya kar sakte") || lower.contains("kya kar sakta") ||
-            lower.contains("commands") || lower.contains("madad") || lower.contains("kaise use")
+            lower == "commands" || lower == "madad" || lower == "kaise use karein" ||
+            lower == "how to use macdive" || lower == "macdive help"
         ) {
             return ParsedCommand.Help(
                 "Try: \"YouTube khol de\", \"skip ad\", \"like maar\", \"thoda neeche\", \"isme likh biryani\", \"screen pe kya hai\", \"wapis ja\", ya \"phone assistant kholo\"."
@@ -189,24 +191,34 @@ object CommandParser {
         }
 
         // 3. Floating Voice Orb / Live Cursor Mode
-        if (lower.contains("cursor") || lower.contains("orb") || lower.contains("floating button") || lower.contains("bubble")) {
+        if (!isGeneralAiQuestion &&
+            (lower.contains("cursor") || lower.contains("orb") || lower.contains("floating button") || lower.contains("bubble"))
+        ) {
             val turnOff = lower.contains("off") || lower.contains("band") || lower.contains("hide") || lower.contains("stop")
             return ParsedCommand.ToggleOrb(!turnOff)
         }
 
-        // 4. Flashlight / Torch
-        if (lower.contains("torch") || lower.contains("flash") || lower.contains("light") || lower.contains("batti") || lower.contains("टॉर्च")) {
+        // 4. Flashlight / Torch (only for explicit torch/flashlight control, NOT "sunlight ke fayde" or "flash sale")
+        if (!isGeneralAiQuestion && !isComplaintOrNegation &&
+            (lower.contains("torch") || lower.contains("flashlight") || lower.contains("flash light") ||
+                lower.contains("batti") || lower.contains("टॉर्च") ||
+                (lower.contains("light") && (lower.contains("on") || lower.contains("off") || lower.contains("jalo") || lower.contains("jalao") || lower.contains("band"))))
+        ) {
             val turnOff = lower.contains("off") || lower.contains("band") || lower.contains("bund") || lower.contains("बंद") || lower.contains("disable")
             return ParsedCommand.Torch(!turnOff)
         }
 
-        // 5. Battery status
-        if (lower.contains("battery") || lower.contains("charge") || lower.contains("बैटरी")) {
+        // 5. Battery status (only when actually asking current charge level, NOT "battery life kaise badhaun")
+        if (!isGeneralAiQuestion &&
+            (lower.contains("battery") || lower.contains("बैटरी") || lower == "charge" || lower.contains("charging"))
+        ) {
             return ParsedCommand.BatteryStatus
         }
 
-        // 6. Date / Time
-        if (lower.contains("time") || lower.contains("samay") || lower.contains("date") || lower.contains("tarikh") || lower.contains("aaj ka din") || lower.contains("समय")) {
+        // 6. Date / Time (only when actually asking current time/date, NOT "time management" or "screen time kam kaise karein")
+        if (!isGeneralAiQuestion &&
+            (lower.contains("time") || lower.contains("samay") || lower.contains("date") || lower.contains("tarikh") || lower.contains("aaj ka din") || lower.contains("समय"))
+        ) {
             if (!lower.contains("timer") && !lower.contains("alarm") && !lower.contains("baje")) {
                 return ParsedCommand.TimeAndDate
             }
@@ -453,6 +465,22 @@ object CommandParser {
         val l = rawOrLower.lowercase(Locale.ROOT)
         return Regex(
             """(?i)\b(mat|nahi|nhi|naa|dont|don't|never|kyun|kyu|why|khud|apne\s+aap|baar\s*baar|bar\s*bar|again\s+and\s+again|ho\s+raha|ho\s+rha|kar\s+raha|kar\s+rha|khul\s+raha|khul\s+rha|open\s+kar\s+raha|open\s+karen\s+lagta|karne\s+lagta|lagta\s+hai|problem|issue|galat|galti|bug|glitch|still|keeps\s+opening|keep\s+opening|stop\s+opening)\b"""
+        ).containsMatchIn(l)
+    }
+
+    /**
+     * Detects open-ended knowledge, advice, or how-to questions (e.g. "time management kaise karun",
+     * "battery life kaise badhaun", "sunlight ke fayde", "screen time kam kaise karein") so simple
+     * keyword rules don't hijack them away from the AI brain!
+     */
+    fun isGeneralQuestionOrAdvice(rawOrLower: String): Boolean {
+        val l = rawOrLower.lowercase(Locale.ROOT)
+        // Explicit live-status questions stay instant/local
+        if (Regex("""(?i)\b(time\s+kya|kya\s+time|kitna\s+baja|kitne\s+baje|what\s+time|current\s+time|aaj\s+ki\s+date|what\s+date|battery\s+kitni|kitni\s+battery|battery\s+percent|battery\s+level)\b""").containsMatchIn(l)) {
+            return false
+        }
+        return Regex(
+            """(?i)\b(kaise|how\s+to|how\s+do|fayde|benefits|tips|badhaun|badhaye|kam\s+kare|management|difference|meaning|matlab|explain|samjhao|samjha|essay|story|poem|shayari|caption|email|code|program|recipe|plan|advice|suggest|best\s+way|kya\s+hota|kya\s+hoti|kya\s+hai)\b"""
         ).containsMatchIn(l)
     }
 

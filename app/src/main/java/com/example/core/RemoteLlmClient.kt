@@ -41,17 +41,30 @@ object RemoteLlmClient {
         "MEDIA", "BRIGHTNESS", "WAIT", "READ_SCREEN", "DONE", "NONE",
     )
 
+    private const val MAX_CHAT_HISTORY_MESSAGES = 14 // 7 user/assistant turns
+    private val chatHistory = ArrayDeque<Pair<String, String>>()
+
+    fun clearChatHistory() {
+        synchronized(chatHistory) {
+            chatHistory.clear()
+        }
+    }
+
     fun isConfigured(settings: MacDiveSettings): Boolean {
         if (settings.llmProvider == LlmProviderPreset.LOCAL_ONLY) return false
-        val baseUrl = effectiveBaseUrl(settings)
-        val model = effectiveModel(settings)
-        if (baseUrl.isBlank() || model.isBlank()) return false
-        if (settings.llmProvider.requiresApiKey &&
-            SecureKeyStore.decrypt(settings.encryptedKeyFor(settings.llmProvider)).isBlank()
+        val primaryKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(settings.llmProvider))
+        if (effectiveBaseUrl(settings).isNotBlank() &&
+            effectiveModel(settings).isNotBlank() &&
+            (!settings.llmProvider.requiresApiKey || primaryKey.isNotBlank())
         ) {
-            return false
+            return true
         }
-        return true
+        // Any backup cloud provider with a stored key keeps the assistant alive
+        return LlmProviderPreset.entries.any { preset ->
+            preset != LlmProviderPreset.LOCAL_ONLY &&
+                preset.requiresApiKey &&
+                SecureKeyStore.decrypt(settings.encryptedKeyFor(preset)).isNotBlank()
+        }
     }
 
     fun effectiveBaseUrl(settings: MacDiveSettings): String =
@@ -107,6 +120,8 @@ object RemoteLlmClient {
             else ->
                 "ALWAYS write 'reply' in natural everyday Hinglish using ONLY Roman/English letters (e.g. 'Haan bhai, YouTube khol raha hoon'). NEVER write Devanagari Hindi script."
         }
+        val memoryBlock = com.example.core.agent.MemoryAndHabitEngine.buildPromptContext(goal, maxEntries = 5)
+        val memorySection = if (memoryBlock.isNotBlank()) "\nUser long-term memory:\n$memoryBlock" else ""
 
         val systemPrompt = """
             You are MACdive, an autonomous Android phone operator agent.
@@ -121,9 +136,10 @@ object RemoteLlmClient {
             - Use OPEN_APP ONLY if the user explicitly asked to open that app right now. NEVER open Google, Chrome, or YouTube unless explicitly requested.
             - Use SEARCH_WEB ONLY if the user explicitly said "search ... on Google" / "Google pe search karo". For normal questions (weather, meaning, facts, complaints, troubleshooting), ALWAYS use "action":"DONE","done":true and answer in "reply" directly!
             - If the user is complaining, negating (e.g. "mat khol", "khud open ho raha hai"), or just chatting, ALWAYS use "action":"DONE","done":true and give a helpful, friendly answer in "reply".
+            - If a previous step shows REPLAN or failed/no screen change, adapt by trying a different element, scrolling, or returning DONE honestly — never repeat the exact same failing step!
             - Use TYPE (with "text" and optional "nodeId" for the input box) to enter text; it auto-submits searches.
             - Never automate banking, UPI, OTP, PIN, or payment transfers.
-            - $langRule
+            - $langRule$memorySection
         """.trimIndent()
 
         val historyBlock = if (historySteps.isEmpty()) "None yet." else historySteps.takeLast(6).joinToString("\n")
@@ -137,17 +153,14 @@ object RemoteLlmClient {
             ${screenPrompt.ifBlank { "(Screen content unavailable — answer with DONE unless the user explicitly commanded opening an app or searching)" }}
         """.trimIndent()
 
-        val rawResult = postCompletion(
-            provider = settings.llmProvider,
-            baseUrl = baseUrl,
-            model = model,
-            apiKey = apiKey,
+        val rawResult = postWithFallback(
+            settings = settings,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
-            maxTokens = 240,
+            maxTokens = 400,
             temperature = 0.2,
         )
-        rawResult.map { raw ->
+        rawResult.map { (raw, _) ->
             val dec = parseAgentDecision(raw)
             dec.copy(reply = HinglishTransliterator.toHinglish(dec.reply))
         }
@@ -158,31 +171,114 @@ object RemoteLlmClient {
         userText: String,
         screenPrompt: String,
         language: VoiceLanguage,
-    ): Result<String> = withContext(Dispatchers.IO) {
-        val baseUrl = effectiveBaseUrl(settings)
-        val model = effectiveModel(settings)
-        val apiKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(settings.llmProvider))
-        if (settings.llmProvider.requiresApiKey && apiKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("${settings.llmProvider.label} API key missing."))
-        }
+    ): Result<String> = chatReplyWithProvider(settings, userText, screenPrompt, language).map { it.first }
+
+    suspend fun chatReplyWithProvider(
+        settings: MacDiveSettings,
+        userText: String,
+        screenPrompt: String,
+        language: VoiceLanguage,
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         val langRule = when (language) {
             VoiceLanguage.ENGLISH_IN, VoiceLanguage.ENGLISH_US ->
-                "Reply naturally and concisely in English."
+                "Reply naturally, clearly, and helpfully in English."
             else ->
-                "ALWAYS reply in natural everyday Hinglish using ONLY Roman/English letters. NEVER use Devanagari script."
+                "ALWAYS reply in natural everyday Hinglish using ONLY Roman/English letters (e.g. 'Haan bhai, iska matlab ye hai...'). NEVER use Devanagari script."
         }
-        val sys = "You are MACdive, a friendly, smart Android voice assistant. $langRule Keep answers to 1-3 short natural spoken sentences with no markdown or HTML." +
-            if (screenPrompt.isNotBlank()) "\nVisible screen context:\n${screenPrompt.take(700)}" else ""
-        postCompletion(
-            provider = settings.llmProvider,
-            baseUrl = baseUrl,
-            model = model,
-            apiKey = apiKey,
+        val memoryBlock = com.example.core.agent.MemoryAndHabitEngine.buildPromptContext(userText, maxEntries = 8)
+        val sys = buildString {
+            append("You are MACdive, a genuinely smart, friendly, helpful AI assistant inside an Android phone — just as capable as ChatGPT or Gemini for answering ANY question, explaining concepts, writing messages/captions/emails/code, brainstorming, jokes, advice, math, and troubleshooting. ")
+            append(langRule)
+            append(" Give direct, accurate, complete answers: keep simple replies short (1-2 sentences), and give clear well-structured explanations when the user asks something detailed. Avoid markdown tables or HTML tags so answers read cleanly and sound great spoken aloud.")
+            if (memoryBlock.isNotBlank()) {
+                append("\nRemembered facts about the user (use naturally when helpful):\n")
+                append(memoryBlock)
+            }
+            if (screenPrompt.isNotBlank()) {
+                append("\nVisible phone screen context (use only if relevant):\n")
+                append(screenPrompt.take(700))
+            }
+        }
+        val historySnapshot = synchronized(chatHistory) { chatHistory.toList() }
+        val result = postWithFallback(
+            settings = settings,
             systemPrompt = sys,
             userPrompt = userText,
-            maxTokens = 200,
-            temperature = 0.5,
-        ).map { HinglishTransliterator.toHinglish(stripMarkupAndJson(it)) }
+            maxTokens = 700,
+            temperature = 0.6,
+            history = historySnapshot,
+        ).map { (raw, usedLabel) ->
+            HinglishTransliterator.toHinglish(stripMarkupAndJson(raw)) to usedLabel
+        }
+
+        result.onSuccess { (reply, _) ->
+            if (reply.isNotBlank()) {
+                synchronized(chatHistory) {
+                    chatHistory.addLast("user" to userText.trim())
+                    chatHistory.addLast("assistant" to reply.trim())
+                    while (chatHistory.size > MAX_CHAT_HISTORY_MESSAGES) {
+                        chatHistory.removeFirst()
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /**
+     * Tries the user's selected provider first, then automatically falls back across any other
+     * configured online providers that have an API key stored in [SecureKeyStore].
+     */
+    private fun postWithFallback(
+        settings: MacDiveSettings,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        temperature: Double,
+        history: List<Pair<String, String>> = emptyList(),
+    ): Result<Pair<String, String>> {
+        val candidates = buildList {
+            if (settings.llmProvider != LlmProviderPreset.LOCAL_ONLY) {
+                add(settings.llmProvider)
+            }
+            // Add any other saved-key cloud providers as silent resilience fallbacks
+            for (preset in LlmProviderPreset.entries) {
+                if (preset == LlmProviderPreset.LOCAL_ONLY || preset == settings.llmProvider) continue
+                if (!preset.requiresApiKey) continue
+                val key = SecureKeyStore.decrypt(settings.encryptedKeyFor(preset))
+                if (key.isNotBlank()) add(preset)
+            }
+        }
+        if (candidates.isEmpty()) {
+            return Result.failure(IllegalStateException("Koi online AI API key configured nahi hai."))
+        }
+        var lastError: Throwable? = null
+        for ((idx, provider) in candidates.withIndex()) {
+            val baseUrl = settings.savedBaseUrlFor(provider).trim().ifBlank { provider.defaultBaseUrl }.trimEnd('/')
+            val model = settings.savedModelFor(provider).trim().ifBlank { provider.defaultModel }
+            val apiKey = SecureKeyStore.decrypt(settings.encryptedKeyFor(provider))
+            if (baseUrl.isBlank() || model.isBlank() || (provider.requiresApiKey && apiKey.isBlank())) {
+                continue
+            }
+            val res = postCompletion(
+                provider = provider,
+                baseUrl = baseUrl,
+                model = model,
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = maxTokens,
+                temperature = temperature,
+                history = history,
+            )
+            if (res.isSuccess) {
+                val text = res.getOrThrow()
+                val label = if (idx == 0) provider.label else "${provider.label} (fallback)"
+                return Result.success(text to label)
+            }
+            lastError = res.exceptionOrNull()
+        }
+        return Result.failure(lastError ?: IllegalStateException("All configured AI providers failed."))
     }
 
     fun stripMarkupAndJson(raw: String): String {
@@ -269,11 +365,12 @@ object RemoteLlmClient {
         userPrompt: String,
         maxTokens: Int,
         temperature: Double,
+        history: List<Pair<String, String>> = emptyList(),
     ): Result<String> {
         return if (provider == LlmProviderPreset.CLAUDE) {
-            postAnthropicMessages(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature)
+            postAnthropicMessages(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature, history)
         } else {
-            postChatCompletion(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature)
+            postChatCompletion(baseUrl, model, apiKey, systemPrompt, userPrompt, maxTokens, temperature, history)
         }
     }
 
@@ -285,6 +382,7 @@ object RemoteLlmClient {
         userPrompt: String,
         maxTokens: Int,
         temperature: Double,
+        history: List<Pair<String, String>> = emptyList(),
     ): Result<String> {
         var conn: HttpURLConnection? = null
         return try {
@@ -308,7 +406,10 @@ object RemoteLlmClient {
             }
 
             val messages = JSONArray()
-                .put(JSONObject().put("role", "user").put("content", userPrompt))
+            for ((role, content) in history) {
+                messages.put(JSONObject().put("role", role).put("content", content))
+            }
+            messages.put(JSONObject().put("role", "user").put("content", userPrompt))
 
             val body = JSONObject()
                 .put("model", model)
@@ -435,6 +536,7 @@ object RemoteLlmClient {
         userPrompt: String,
         maxTokens: Int,
         temperature: Double,
+        history: List<Pair<String, String>> = emptyList(),
     ): Result<String> {
         var conn: HttpURLConnection? = null
         return try {
@@ -462,7 +564,10 @@ object RemoteLlmClient {
 
             val messages = JSONArray()
                 .put(JSONObject().put("role", "system").put("content", systemPrompt))
-                .put(JSONObject().put("role", "user").put("content", userPrompt))
+            for ((role, content) in history) {
+                messages.put(JSONObject().put("role", role).put("content", content))
+            }
+            messages.put(JSONObject().put("role", "user").put("content", userPrompt))
 
             val lowModel = model.lowercase()
             val isNewOpenAiReasoning = lowModel.startsWith("gpt-5") ||

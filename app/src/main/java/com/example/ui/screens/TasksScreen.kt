@@ -22,11 +22,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +41,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,6 +55,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.agent.LearnedRoutine
+import com.example.core.agent.MemoryEntry
 import com.example.data.local.ScheduledTaskEntity
 import com.example.ui.components.MacDiveSurfaceCard
 import com.example.ui.components.MacDiveToggle
@@ -72,13 +78,21 @@ import com.example.ui.theme.TextSecondary
 @Composable
 fun TasksScreen(
     tasks: List<ScheduledTaskEntity>,
+    memories: List<MemoryEntry> = emptyList(),
+    routines: List<LearnedRoutine> = emptyList(),
     onAddTask: (title: String, hour: Int, minute: Int, repeatMode: String, actionType: String, payload: String) -> Unit,
     onToggleTask: (ScheduledTaskEntity) -> Unit,
     onDeleteTask: (ScheduledTaskEntity) -> Unit,
     onRunTaskNow: (ScheduledTaskEntity) -> Unit,
+    onAddMemory: (String) -> Unit = {},
+    onDeleteMemory: (String) -> Unit = {},
+    onClearMemories: () -> Unit = {},
+    onRunRoutine: (LearnedRoutine) -> Unit = {},
+    onTriggerBriefing: () -> Unit = {},
     bottomPadding: PaddingValues,
 ) {
     var showCreateSheet by remember { mutableStateOf(false) }
+    var memoryInput by remember { mutableStateOf("") }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -97,57 +111,317 @@ fun TasksScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
-                    Text("Tasks", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Tasks & Memory", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
                     Text(
-                        "${tasks.count { it.enabled }} active • powered by Android AlarmManager",
+                        "${tasks.count { it.enabled }} tasks • ${memories.size} memories • ${routines.size} routines",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .testTag("add_task_button")
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(CyanPrimary)
-                        .clickable { showCreateSheet = true },
-                    contentAlignment = Alignment.Center,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Create new scheduled task",
-                        tint = ObsidianBg,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-
-            if (tasks.isEmpty()) {
-                MacDiveSurfaceCard(
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .testTag("daily_briefing_button")
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CyanContainer)
+                            .border(1.dp, CyanPrimary.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                            .clickable { onTriggerBriefing() },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Schedule, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(34.dp))
-                        Text("No scheduled tasks yet", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                        Text(
-                            "Tap + or say \"har roz subah 7 baje YouTube kholo\" to automate your phone.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted,
+                        Icon(
+                            imageVector = Icons.Rounded.WbSunny,
+                            contentDescription = "Run daily briefing",
+                            tint = CyanBright,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .testTag("add_task_button")
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CyanPrimary)
+                            .clickable { showCreateSheet = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Create new scheduled task",
+                            tint = ObsidianBg,
+                            modifier = Modifier.size(24.dp),
                         )
                     }
                 }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 16.dp),
-                ) {
+            }
+
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = bottomPadding.calculateBottomPadding() + 18.dp),
+            ) {
+                // --- Learned Routines Section ---
+                item(key = "routines_section") {
+                    MacDiveSurfaceCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        borderColor = if (routines.isNotEmpty()) EmeraldLight.copy(alpha = 0.35f) else BorderSubtle,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = EmeraldLight,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text("Learned Routines", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                }
+                                StatusPillBadge(
+                                    label = if (routines.isEmpty()) "LEARNING" else "${routines.size} READY",
+                                    color = if (routines.isEmpty()) TextMuted else EmeraldLight,
+                                )
+                            }
+
+                            if (routines.isEmpty()) {
+                                Text(
+                                    "Jaise aap ek app ke baad doosra app 3 baar kholte ho, MACdive us workflow ko yahan one-tap routine bana dega.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                )
+                            } else {
+                                routines.forEach { routine ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = SurfaceElevated,
+                                        border = BorderStroke(1.dp, BorderSubtle),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = routine.label,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = TextPrimary,
+                                                )
+                                                Text(
+                                                    text = "${routine.timeHint} • ${routine.count}× observed",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = TextMuted,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onRunRoutine(routine) },
+                                                modifier = Modifier.testTag("run_routine_${routine.id}"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = "Run routine ${routine.label}",
+                                                    tint = EmeraldLight,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- Long-Term Memory Section ---
+                item(key = "memory_section") {
+                    MacDiveSurfaceCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        borderColor = if (memories.isNotEmpty()) CyanPrimary.copy(alpha = 0.35f) else BorderSubtle,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Psychology,
+                                        contentDescription = null,
+                                        tint = CyanBright,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text("Long-Term Memory", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                }
+                                if (memories.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = onClearMemories,
+                                        modifier = Modifier.testTag("clear_memories_button"),
+                                    ) {
+                                        Text("Clear", color = RoseAlert, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                } else {
+                                    StatusPillBadge("PRIVATE", CyanBright)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = memoryInput,
+                                    onValueChange = { memoryInput = it },
+                                    placeholder = { Text("Add a fact (e.g. Gym time 7 AM)") },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = CyanPrimary,
+                                        unfocusedBorderColor = BorderSubtle,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                        focusedPlaceholderColor = TextMuted,
+                                        unfocusedPlaceholderColor = TextMuted,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("memory_input_field"),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .testTag("add_memory_button")
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (memoryInput.trim().length >= 3) CyanPrimary else SurfaceElevated)
+                                        .border(1.dp, if (memoryInput.trim().length >= 3) CyanPrimary else BorderSubtle, RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            if (memoryInput.trim().length >= 3) {
+                                                onAddMemory(memoryInput.trim())
+                                                memoryInput = ""
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "Save memory note",
+                                        tint = if (memoryInput.trim().length >= 3) ObsidianBg else TextMuted,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+
+                            if (memories.isEmpty()) {
+                                Text(
+                                    "Koi saved memory nahi hai. Voice se bolo \"yaad rakh ...\" ya \"screen yaad rakh\" — OTP/PIN automatically redacted rehte hain.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                )
+                            } else {
+                                memories.take(12).forEach { entry ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = SurfaceElevated,
+                                        border = BorderStroke(1.dp, BorderSubtle),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                StatusPillBadge(
+                                                    label = entry.category.replace("_", " "),
+                                                    color = if (entry.category == "SCREEN_NOTE") EmeraldLight else CyanBright,
+                                                )
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = entry.text,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = TextPrimary,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onDeleteMemory(entry.id) },
+                                                modifier = Modifier.testTag("delete_memory_${entry.id}"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Delete memory",
+                                                    tint = RoseAlert.copy(alpha = 0.85f),
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- Scheduled Tasks Section Header ---
+                item(key = "tasks_header") {
+                    Text(
+                        text = "Scheduled Tasks (${tasks.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+
+                if (tasks.isEmpty()) {
+                    item(key = "tasks_empty") {
+                        MacDiveSurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(30.dp))
+                                Text("No scheduled tasks yet", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                Text(
+                                    "Tap + or say \"har roz subah 7 baje YouTube kholo\" to automate your phone.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                )
+                            }
+                        }
+                    }
+                } else {
                     items(items = tasks, key = { it.id }) { task ->
                         MacDiveSurfaceCard(
                             borderColor = if (task.enabled) CyanPrimary.copy(alpha = 0.35f) else BorderSubtle,

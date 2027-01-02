@@ -289,4 +289,72 @@ class MacDiveAgentUpgradeTest {
         assertEquals(IntentType.OPEN_APP, explicitYt.intentType)
         assertEquals("YouTube", explicitYt.targetApp)
     }
+
+    @Test
+    fun routesGeneralQuestionsToAiInsteadOfLocalShortcuts() {
+        val aiQuestions = listOf(
+            "time management kaise karun",
+            "battery life kaise badhaun",
+            "sunlight ke fayde batao",
+            "mujhe gym plan mein madad chahiye",
+            "ek accha birthday caption likh do",
+            "screen time kam kaise karein",
+        )
+        for (q in aiQuestions) {
+            val parsed = com.example.core.CommandParser.parse(q, ParserEngine.OPERATOR_AGENT, true)
+            assertTrue(
+                "Expected Unknown (route to AI) for \"$q\", got $parsed",
+                parsed is com.example.core.ParsedCommand.Unknown,
+            )
+        }
+        // Real live-status commands still work instantaneously!
+        assertTrue(com.example.core.CommandParser.parse("time kya hua hai", ParserEngine.OPERATOR_AGENT, true) is com.example.core.ParsedCommand.TimeAndDate)
+        assertTrue(com.example.core.CommandParser.parse("battery kitni hai", ParserEngine.OPERATOR_AGENT, true) is com.example.core.ParsedCommand.BatteryStatus)
+        assertTrue(com.example.core.CommandParser.parse("torch on karo", ParserEngine.OPERATOR_AGENT, true) is com.example.core.ParsedCommand.Torch)
+    }
+
+    @Test
+    fun memoryAndHabitEngineRedactsRanksAndPromotesRoutinesAfterThreeRepeats() {
+        val engine = com.example.core.agent.MemoryAndHabitEngine
+        engine.clearAll(clearHabits = true)
+
+        val sensitive = engine.rememberFact("My OTP is 482910 for gym locker", category = "FACT")
+        assertNotNull(sensitive)
+        assertFalse(sensitive!!.text.contains("482910"))
+
+        val pref = engine.rememberFact("Subah 7 baje gym jaata hoon", category = "PREFERENCE")
+        assertNotNull(pref)
+        engine.rememberFact("Office laptop charger bag mein hai", category = "FACT")
+
+        val ranked = engine.buildPromptContext("kal subah gym ka time kya tha", maxEntries = 2)
+        assertTrue(ranked.contains("gym", ignoreCase = true))
+
+        engine.deleteFact(pref!!.id)
+        assertFalse(engine.memories.value.any { it.id == pref.id })
+
+        // Routine promotion requires 3 repeated App A -> App B transitions within 5 minutes
+        val base = 1_700_000_000_000L
+        engine.recordAppLaunch("WhatsApp", nowMs = base, hourOfDay = 9)
+        engine.recordAppLaunch("YouTube", nowMs = base + 30_000L, hourOfDay = 9)
+        assertTrue(engine.routines.value.isEmpty())
+
+        engine.recordAppLaunch("WhatsApp", nowMs = base + 60_000L, hourOfDay = 9)
+        engine.recordAppLaunch("YouTube", nowMs = base + 90_000L, hourOfDay = 9)
+        assertTrue(engine.routines.value.isEmpty())
+
+        engine.recordAppLaunch("WhatsApp", nowMs = base + 120_000L, hourOfDay = 9)
+        engine.recordAppLaunch("YouTube", nowMs = base + 150_000L, hourOfDay = 9)
+        assertEquals(1, engine.routines.value.size)
+        assertEquals("WhatsApp → YouTube", engine.routines.value.first().label)
+        assertEquals(3, engine.routines.value.first().count)
+
+        // Transitions separated by >5 minutes must NOT increment routine
+        engine.recordAppLaunch("Maps", nowMs = base + 500_000L, hourOfDay = 9)
+        engine.recordAppLaunch("Spotify", nowMs = base + 500_000L + 6 * 60_000L, hourOfDay = 9)
+        assertEquals(1, engine.routines.value.size)
+
+        engine.clearAll(clearHabits = true)
+        assertTrue(engine.memories.value.isEmpty())
+        assertTrue(engine.routines.value.isEmpty())
+    }
 }

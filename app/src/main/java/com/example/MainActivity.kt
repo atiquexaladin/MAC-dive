@@ -113,6 +113,8 @@ private fun MacDiveApp(viewModel: MainViewModel) {
     val hardware by viewModel.hardware.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val memories by viewModel.memories.collectAsStateWithLifecycle()
+    val routines by viewModel.routines.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val protectedApps by viewModel.protectedApps.collectAsStateWithLifecycle()
     val commandInput by viewModel.commandInput.collectAsStateWithLifecycle()
@@ -273,6 +275,8 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         hardware = hardware,
                         voiceState = voiceState,
                         tasks = tasks,
+                        memories = memories,
+                        routines = routines,
                         logs = logs,
                         protectedApps = protectedApps,
                         commandInput = commandInput,
@@ -325,6 +329,8 @@ private fun MacDiveApp(viewModel: MainViewModel) {
                         hardware = hardware,
                         voiceState = voiceState,
                         tasks = tasks,
+                        memories = memories,
+                        routines = routines,
                         logs = logs,
                         protectedApps = protectedApps,
                         commandInput = commandInput,
@@ -378,6 +384,8 @@ private fun ScreenRouter(
     hardware: com.example.core.DeviceHardwareSnapshot,
     voiceState: com.example.voice.VoiceUiState,
     tasks: List<com.example.data.local.ScheduledTaskEntity>,
+    memories: List<com.example.core.agent.MemoryEntry>,
+    routines: List<com.example.core.agent.LearnedRoutine>,
     logs: List<com.example.data.local.CommandLogEntity>,
     protectedApps: List<com.example.data.local.ProtectedAppEntity>,
     commandInput: String,
@@ -456,10 +464,17 @@ private fun ScreenRouter(
 
         MacDiveTab.TASKS -> TasksScreen(
             tasks = tasks,
+            memories = memories,
+            routines = routines,
             onAddTask = viewModel::addTask,
             onToggleTask = viewModel::toggleTask,
             onDeleteTask = viewModel::deleteTask,
             onRunTaskNow = viewModel::runTaskNow,
+            onAddMemory = viewModel::addMemory,
+            onDeleteMemory = viewModel::deleteMemory,
+            onClearMemories = viewModel::clearMemories,
+            onRunRoutine = viewModel::runRoutine,
+            onTriggerBriefing = viewModel::triggerMorningBriefing,
             bottomPadding = contentBottomPadding,
         )
 

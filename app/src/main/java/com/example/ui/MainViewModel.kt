@@ -186,8 +186,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val llmStatus: StateFlow<LocalLlmStatus> = LocalLlmEngine.status
     val agentRunState: StateFlow<AgentRunState> = AutonomousAgent.runState
     val phoneMapSummary: StateFlow<com.example.core.PhoneMapSummary> = com.example.core.PhoneMapStore.summary
+    val memories: StateFlow<List<com.example.core.agent.MemoryEntry>> = com.example.core.agent.MemoryAndHabitEngine.memories
+    val routines: StateFlow<List<com.example.core.agent.LearnedRoutine>> = com.example.core.agent.MemoryAndHabitEngine.routines
 
     init {
+        com.example.core.agent.MemoryAndHabitEngine.init(appContext)
         deviceController.startMonitoring()
         TaskAlarmScheduler.ensureNotificationChannel(appContext)
         viewModelScope.launch {
@@ -720,6 +723,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else -> "Reminder: ${task.payload.ifBlank { task.title }}"
             }
             repository.addLog("Ran \"${task.title}\": $msg", isUser = false, actionLabel = "TASK")
+            _uiBanner.value = msg
+            voiceManager.speak(msg, settings.value.voiceLanguage, settings.value.speechRate, settings.value.ttsEnabled)
+        }
+    }
+
+    fun addMemory(text: String) {
+        val clean = text.trim()
+        if (clean.length < 3) return
+        val saved = com.example.core.agent.MemoryAndHabitEngine.rememberFact(clean, category = "FACT")
+        if (saved != null) {
+            _uiBanner.value = "Memory saved: ${saved.text.take(60)}"
+            viewModelScope.launch {
+                repository.addLog("Saved memory: ${saved.text}", isUser = false, actionLabel = "MEMORY")
+            }
+        }
+    }
+
+    fun deleteMemory(id: String) {
+        com.example.core.agent.MemoryAndHabitEngine.deleteFact(id)
+    }
+
+    fun clearMemories() {
+        com.example.core.agent.MemoryAndHabitEngine.clearAll(clearHabits = false)
+        _uiBanner.value = "Saved memories cleared."
+    }
+
+    fun runRoutine(routine: com.example.core.agent.LearnedRoutine) {
+        viewModelScope.launch {
+            val firstMsg = deviceController.openAppWithLiveCursor(routine.firstApp)
+            delay(1400L)
+            val secondMsg = deviceController.openAppWithLiveCursor(routine.secondApp)
+            val summary = "Routine ${routine.label} ran: $firstMsg → $secondMsg"
+            repository.addLog(summary, isUser = false, actionLabel = "ROUTINE")
+            _uiBanner.value = "${routine.firstApp} → ${routine.secondApp} started."
+            voiceManager.speak(
+                "${routine.firstApp} ke baad ${routine.secondApp} khol raha hoon.",
+                settings.value.voiceLanguage,
+                settings.value.speechRate,
+                settings.value.ttsEnabled,
+            )
+        }
+    }
+
+    fun triggerMorningBriefing() {
+        viewModelScope.launch {
+            val msg = deviceController.buildMorningBriefing()
+            repository.addLog(msg, isUser = false, actionLabel = "BRIEFING")
             _uiBanner.value = msg
             voiceManager.speak(msg, settings.value.voiceLanguage, settings.value.speechRate, settings.value.ttsEnabled)
         }
